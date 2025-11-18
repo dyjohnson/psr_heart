@@ -20,29 +20,29 @@ library(table1) # used for creation of table 1
 
 ```
 
-Load in tx_ki data set and filter as needed
-Load in cand_kips data set to help calculate EPTS
+Load in tx_hr data set and filter as needed
+Load in cand_thor data set to help calculate EPTS
 ```{r}
-tx_ki <- read_sas("C:/Users/mwhite10/Downloads/pubsaf2506/tx_ki.sas7bdat")
-cand_kipa <- read_sas("C:/Users/mwhite10/Downloads/pubsaf2506/cand_kipa.sas7bdat")
+tx_hr <- read_sas("/Users/danieljohnson/Library/CloudStorage/OneDrive-TheUniversityofChicago/Projects/PSR/tx_hr.sas7bdat")
+cand_thor <- read_sas("/Users/danieljohnson/Library/CloudStorage/OneDrive-TheUniversityofChicago/Projects/PSR/cand_thor.sas7bdat")
 
-tx_ki <- tx_ki %>% filter(DON_TY == "C") # (deceased donors only)
-tx_ki <- tx_ki %>% filter(REC_AGE_AT_TX >= 18)
+tx_hr <- tx_hr %>% filter(DON_TY == "C") # (deceased donors only)
+tx_hr <- tx_hr %>% filter(REC_AGE_AT_TX >= 18)
 ```
 
 
-Read in excel workbook of kidney tiers and the respective sheet names of that workbook
+Read in excel workbook of heart tiers and the respective sheet names of that workbook
 ```{r}
-kidney_tiers_excel <- "C:/Users/mwhite10/Downloads/kidney_tiers (1).xlsx"
-sheet_names <- excel_sheets(kidney_tiers_excel)
+heart_tiers_excel <- "/Users/danieljohnson/Library/CloudStorage/OneDrive-TheUniversityofChicago/Projects/PSR/book_tier.xlsx"
+sheet_names <- excel_sheets(heart_tiers_excel)
 ```
 
 
 Function that reads each sheet and adds columns by year (filter out children's hospitals)
 ```{r}
 read_sheet <- function(sheet_name) {
-  read_excel(kidney_tiers_excel, sheet = sheet_name) %>%
-    select(Full_Name = ENTIRE_NAME, Center_Code = CTR_CD, Score = GSR_CAAD_RATING_C1Y) %>%
+  read_excel(heart_tiers_excel, sheet = sheet_name) %>%
+    select(Full_Name = ENTIRE_NAME, Center_Code = CTR_CD, Score = GSR_AD_RATING_C1Y) %>%
     filter(!str_detect(tolower(Full_Name), "children")) %>% # remove children's hospitals
     group_by(Center_Code) %>% # groups together all the years so they don't appear multiple times
      summarise(!!sheet_name := first(na.omit(Score)), .groups = "drop")
@@ -54,15 +54,15 @@ read_sheet <- function(sheet_name) {
 Create the data set based on the excel workbook and merge all the data frames
 that were created from the function
 ```{r}
-kidney_tiers_combined <- purrr::map(sheet_names, read_sheet) %>%
+heart_tiers_combined <- purrr::map(sheet_names, read_sheet) %>%
   reduce(full_join, by = "Center_Code")
 ```
 
 
 Joins all the data so that the columns of tiers get matched with the transplant centers
 ```{r}
-filtered_tx_ki <- tx_ki %>%
-  inner_join(kidney_tiers_combined, by = c("REC_CTR_CD" = "Center_Code"))
+filtered_tx_hr <- tx_hr %>%
+  inner_join(heart_tiers_combined, by = c("REC_CTR_CD" = "Center_Code"))
 ```
 
 
@@ -72,54 +72,54 @@ Impute data so that everyone has a KDPI and other stuff such as BMI and
 for table1 cleanliness
 ```{r}
 # impute creatinine to be 0.92 when it is NA
-median_creat <- median(filtered_tx_ki$DON_CREAT, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_CREAT = ifelse(is.na(DON_CREAT), median_creat, DON_CREAT))
+median_creat <- median(filtered_tx_hr$DON_CREAT, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(DON_CREAT = ifelse(is.na(DON_CREAT), median_creat, DON_CREAT))
 
 # impute height to be 172 cm when it is NA
-median_height <- median(filtered_tx_ki$DON_HGT_CM, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_HGT_CM = ifelse(is.na(DON_HGT_CM),
+median_height <- median(filtered_tx_hr$DON_HGT_CM, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(DON_HGT_CM = ifelse(is.na(DON_HGT_CM),
                                                    median_height, DON_HGT_CM))
 
 # impute age to be 39 when it is NA
-median_age <- median(filtered_tx_ki$DON_AGE, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_AGE = ifelse(is.na(DON_AGE), median_age, DON_AGE))
+median_age <- median(filtered_tx_hr$DON_AGE, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(DON_AGE = ifelse(is.na(DON_AGE), median_age, DON_AGE))
 
 # impute weight to be 77.8 kg when it is NA
-median_weight <- median(filtered_tx_ki$DON_WGT_KG, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_WGT_KG = ifelse(is.na(DON_WGT_KG),
+median_weight <- median(filtered_tx_hr$DON_WGT_KG, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(DON_WGT_KG = ifelse(is.na(DON_WGT_KG),
                                                    median_weight, DON_WGT_KG))
 
 # impute hypertension to be 0 when it is NA
-median_htn <- median(filtered_tx_ki$DON_HTN, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_HTN = ifelse(is.na(DON_HTN), median_htn, DON_HTN))
+median_htn <- median(filtered_tx_hr$DON_HTN, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(DON_HTN = ifelse(is.na(DON_HTN), median_htn, DON_HTN))
 
 # impute diabetes to be 1 when there is NA
-median_diab <- median(filtered_tx_ki$DON_HIST_DIAB, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_HIST_DIAB = ifelse(is.na(DON_HIST_DIAB),
+median_diab <- median(filtered_tx_hr$DON_HIST_DIAB, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(DON_HIST_DIAB = ifelse(is.na(DON_HIST_DIAB),
                                                       median_diab, DON_HIST_DIAB))
 
 # if there is any NAs for DON_CAD_DON_COD then make it a 2
-filtered_tx_ki <- filtered_tx_ki %>%
+filtered_tx_hr <- filtered_tx_hr %>%
   mutate(DON_CAD_DON_COD = ifelse(is.na(DON_CAD_DON_COD), 2, DON_CAD_DON_COD))
 
 # BMI
-median_bmi <- median(filtered_tx_ki$REC_BMI, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(REC_BMI = ifelse(is.na(REC_BMI),
+median_bmi <- median(filtered_tx_hr$REC_BMI, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(REC_BMI = ifelse(is.na(REC_BMI),
                                                        median_bmi, REC_BMI))
 
 # stay at hospital after transplant
-median_stay <- median(filtered_tx_ki$REC_POSTX_LOS, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(REC_POSTX_LOS = ifelse(is.na(REC_POSTX_LOS),
+median_stay <- median(filtered_tx_hr$REC_POSTX_LOS, na.rm = TRUE)
+filtered_tx_hr <- filtered_tx_hr %>% mutate(REC_POSTX_LOS = ifelse(is.na(REC_POSTX_LOS),
                                       median_stay, REC_POSTX_LOS))
 
 # pretransplant dialysis
-median_dialysis <- median(filtered_tx_ki$REC_PRETX_DIAL, na.rm = TRUE)
-filtered_tx_ki <- filtered_tx_ki %>% mutate(REC_PRETX_DIAL = ifelse(is.na(REC_PRETX_DIAL),
-                                                      median_dialysis, REC_PRETX_DIAL))
+# median_dialysis <- median(filtered_tx_hr$REC_DIAL, na.rm = TRUE)
+# filtered_tx_hr <- filtered_tx_hr %>% mutate(REC_DIAL = ifelse(is.na(REC_DIAL),
+#                                                       median_dialysis, REC_DIAL))
 
 # create new column for death date to ensure that everyone has a death date cause one of
 # these columns might have a date while others might be Na
-filtered_tx_ki <- filtered_tx_ki %>%
+filtered_tx_hr <- filtered_tx_hr %>%
   mutate(death_dt = pmax(TFL_DEATH_DT, PERS_SSA_DEATH_DT, PERS_OPTN_DEATH_DT, na.rm = TRUE))
 
 
@@ -207,34 +207,34 @@ get_kdpi_percentile <- function(kdri_score) {
 
 ```
 
-add KDPI values to filtered_tx_ki
+add KDPI values to filtered_tx_hr
 ```{r}
 #calculate KDPI for all patients
 kdri_calculated <- kdri_calculation(
-                filtered_tx_ki$DON_AGE,
-                filtered_tx_ki$DON_HGT_CM,
-                filtered_tx_ki$DON_WGT_KG,
-                filtered_tx_ki$DON_CREAT,
-                filtered_tx_ki$DON_CAD_DON_COD,
-                filtered_tx_ki$DON_HTN,
-                filtered_tx_ki$DON_HIST_DIAB,
-                filtered_tx_ki$DON_TY
+                filtered_tx_hr$DON_AGE,
+                filtered_tx_hr$DON_HGT_CM,
+                filtered_tx_hr$DON_WGT_KG,
+                filtered_tx_hr$DON_CREAT,
+                filtered_tx_hr$DON_CAD_DON_COD,
+                filtered_tx_hr$DON_HTN,
+                filtered_tx_hr$DON_HIST_DIAB,
+                filtered_tx_hr$DON_TY
               )
 
-# add calculated kdri as a column to filtered_tx_ki data frame
-filtered_tx_ki$KDRI_raw <- kdri_calculated
+# add calculated kdri as a column to filtered_tx_hr data frame
+filtered_tx_hr$KDRI_raw <- kdri_calculated
 
-filtered_tx_ki$KDPI <- get_kdpi_percentile(filtered_tx_ki$KDRI_raw)
+filtered_tx_hr$KDPI <- get_kdpi_percentile(filtered_tx_hr$KDRI_raw)
 
 # add groups for the KDPI values
-filtered_tx_ki <- mutate(filtered_tx_ki,
+filtered_tx_hr <- mutate(filtered_tx_hr,
                        'KDPI_group' = case_when(
                         KDPI <= 20 ~ "<=20",
                         KDPI > 20 & KDPI <= 35 ~ "20-35",
                         KDPI > 35 & KDPI <= 85 ~ "35-85",
                         KDPI > 85 ~ ">85"
                        ))
-filtered_tx_ki <- filtered_tx_ki %>%
+filtered_tx_hr <- filtered_tx_hr %>%
   mutate(KDPI_group = factor(KDPI_group, levels = c("<=20", "20-35", "35-85", ">85")))
 
 ```
@@ -242,15 +242,15 @@ filtered_tx_ki <- filtered_tx_ki %>%
 
 EPTS raw calculation
 ```{r}
-# add the dialysis date to filtered_tx_ki for epts calculation
-filtered_tx_ki <- filtered_tx_ki %>%
+# add the dialysis date to filtered_tx_hr for epts calculation
+filtered_tx_hr <- filtered_tx_hr %>%
   left_join(
     cand_kipa %>% select(PX_ID, CAN_DIAL_DT),
     by = "PX_ID"
   )
 
-# add diabetes status to filtered_tx_ki
-filtered_tx_ki <- filtered_tx_ki %>% 
+# add diabetes status to filtered_tx_hr
+filtered_tx_hr <- filtered_tx_hr %>% 
   mutate(
   diabetes = case_when(
       CAN_DIAB_TY == '2' | CAN_DIAB_TY == '3' | CAN_DIAB_TY == '4' | CAN_DIAB_TY == '5' ~ '1',
@@ -258,7 +258,7 @@ filtered_tx_ki <- filtered_tx_ki %>%
   )
 
 # calculate time on dialysis in years
-filtered_tx_ki <- filtered_tx_ki %>%
+filtered_tx_hr <- filtered_tx_hr %>%
   mutate(
     dialysis_time_at_transplant = case_when(
       is.na(CAN_DIAL_DT) ~ 0,
@@ -268,7 +268,7 @@ filtered_tx_ki <- filtered_tx_ki %>%
   )
 
 # replace negative times on dialysis with 0
-filtered_tx_ki <- filtered_tx_ki %>%
+filtered_tx_hr <- filtered_tx_hr %>%
   mutate(
     dialysis_time_at_transplant = if_else(
       dialysis_time_at_transplant < 0,
@@ -277,8 +277,8 @@ filtered_tx_ki <- filtered_tx_ki %>%
     )
   )
 
-# add age, previous tx, and diabetes category to filtered_tx_ki
-filtered_tx_ki <- filtered_tx_ki %>% mutate(
+# add age, previous tx, and diabetes category to filtered_tx_hr
+filtered_tx_hr <- filtered_tx_hr %>% mutate(
   age_tx = REC_AGE_AT_TX,
   prev_tx = CAN_PREV_TX,
   diabetes_cat_tx = case_when(
@@ -287,7 +287,7 @@ filtered_tx_ki <- filtered_tx_ki %>% mutate(
   )
 
 # calculate raw EPTS score
-filtered_tx_ki <- filtered_tx_ki %>% mutate(
+filtered_tx_hr <- filtered_tx_hr %>% mutate(
   raw_epts = 
          0.047*pmax(age_tx - 25, 0) - 
          0.015*(diabetes_cat_tx==1)*pmax(age_tx - 25, 0) +
@@ -305,7 +305,7 @@ filtered_tx_ki <- filtered_tx_ki %>% mutate(
 
 EPTS mapping table
 ```{r}
-filtered_tx_ki <- filtered_tx_ki %>%
+filtered_tx_hr <- filtered_tx_hr %>%
   mutate(percentile_epts = case_when(
            raw_epts <= 0.01842385502984 ~ 0,
            raw_epts <= 0.23587063655031 ~ 1,
@@ -429,10 +429,10 @@ filtered_tx_ki <- filtered_tx_ki %>%
            TRUE ~ 100)) 
   
 ## Extra line to remove missings
-filtered_tx_ki$percentile_epts[is.na(filtered_tx_ki$raw_epts)] <- NA
+filtered_tx_hr$percentile_epts[is.na(filtered_tx_hr$raw_epts)] <- NA
 
 
-filtered_tx_ki <- mutate(filtered_tx_ki,
+filtered_tx_hr <- mutate(filtered_tx_hr,
                        'EPTS_group' = case_when(
                         percentile_epts <= 20 ~ "<=20",
                         percentile_epts > 20 ~ ">20"
@@ -447,27 +447,27 @@ filtered_tx_ki <- mutate(filtered_tx_ki,
 Filter by 6 months before and after the second 1 star PSR came out
 **this filters only people who were transplanted and is based on 1 year graft survival**
 ```{r}
-two_jan_2019 <- filtered_tx_ki %>% filter(`October 2018` == 1 & `January 2019` == 1 &
-                                       `January 2018` != 1 &
-  REC_TX_DT >= as.Date("2018-10-01") & REC_TX_DT <= as.Date("2019-07-01")) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
-two_jan_2019 <- two_jan_2019 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# two_jan_2019 <- filtered_tx_hr %>% filter(`October 2018` == 1 & `January 2019` == 1 &
+#                                        `January 2018` != 1 &
+#   REC_TX_DT >= as.Date("2018-10-01") & REC_TX_DT <= as.Date("2019-07-01")) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
+# two_jan_2019 <- two_jan_2019 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2019 <- filtered_tx_ki %>% filter(`January 2019` == 1 & `July 2019` == 1 &
-                                       `October 2018` != 1 &
-  REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2020-01-01")) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
-two_jul_2019 <- two_jul_2019 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# two_jul_2019 <- filtered_tx_hr %>% filter(`January 2019` == 1 & `July 2019` == 1 &
+#                                        `October 2018` != 1 &
+#   REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2020-01-01")) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
+# two_jul_2019 <- two_jul_2019 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` == 1 & `January 2020` == 1 &
+two_jan_2020 <- filtered_tx_hr %>% filter(`July 2019` == 1 & `January 2020` == 1 &
                                        `January 2019` != 1 &
   REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2020-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -477,7 +477,7 @@ two_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` == 1 & `January 2020` == 1
 two_jan_2020 <- two_jan_2020 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` == 1 & `August 2020` == 1 &
+two_aug_2020 <- filtered_tx_hr %>% filter(`January 2020` == 1 & `August 2020` == 1 &
                                        `July 2019` != 1 &
   REC_TX_DT >= as.Date("2020-02-01") & REC_TX_DT <= as.Date("2021-02-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -487,7 +487,7 @@ two_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` == 1 & `August 2020` ==
 two_aug_2020 <- two_aug_2020 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` == 1 & `January 2021` == 1 &
+two_jan_2021 <- filtered_tx_hr %>% filter(`August 2020` == 1 & `January 2021` == 1 &
                                        `January 2020` != 1 &
   REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2021-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -497,7 +497,7 @@ two_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` == 1 & `January 2021` ==
 two_jan_2021 <- two_jan_2021 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` == 1 & `July 2021` == 1 &
+two_jul_2021 <- filtered_tx_hr %>% filter(`January 2021` == 1 & `July 2021` == 1 &
                                        `August 2020` != 1 &
   REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2022-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -507,7 +507,7 @@ two_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` == 1 & `July 2021` == 1
 two_jul_2021 <- two_jul_2021 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` == 1 & `January 2022` == 1 &
+two_jan_2022 <- filtered_tx_hr %>% filter(`July 2021` == 1 & `January 2022` == 1 &
                                        `January 2021` != 1 &
   REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2022-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -517,7 +517,7 @@ two_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` == 1 & `January 2022` == 1
 two_jan_2022 <- two_jan_2022 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` == 1 & `July 2022` == 1 &
+two_jul_2022 <- filtered_tx_hr %>% filter(`January 2022` == 1 & `July 2022` == 1 &
                                        `July 2021` != 1 &
   REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2023-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -527,7 +527,7 @@ two_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` == 1 & `July 2022` == 1
 two_jul_2022 <- two_jul_2022 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` == 1 & `January 2023` == 1 &
+two_jan_2023 <- filtered_tx_hr %>% filter(`July 2022` == 1 & `January 2023` == 1 &
                                        `January 2022` != 1 &
   REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2023-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -537,7 +537,7 @@ two_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` == 1 & `January 2023` == 1
 two_jan_2023 <- two_jan_2023 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` == 1 & `July 2023` == 1 &
+two_jul_2023 <- filtered_tx_hr %>% filter(`January 2023` == 1 & `July 2023` == 1 &
                                        `July 2022` != 1 &
   REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2024-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -547,7 +547,7 @@ two_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` == 1 & `July 2023` == 1
 two_jul_2023 <- two_jul_2023 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` == 1 & `January 2024` == 1 &
+two_jan_2024 <- filtered_tx_hr %>% filter(`July 2023` == 1 & `January 2024` == 1 &
                                        `January 2023` != 1 &
   REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2024-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -557,7 +557,7 @@ two_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` == 1 & `January 2024` == 1
 two_jan_2024 <- two_jan_2024 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` == 1 & `July 2024` == 1 &
+two_jul_2024 <- filtered_tx_hr %>% filter(`January 2024` == 1 & `July 2024` == 1 &
                                        `July 2023` != 1 &
   REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2025-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -567,23 +567,23 @@ two_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` == 1 & `July 2024` == 1
 two_jul_2024<- two_jul_2024 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2025 <- filtered_tx_ki %>% filter(`July 2024` == 1 & `January 2025` == 1 & 
-                                       `January 2023` != 1 &
-  REC_TX_DT >= as.Date("2024-07-01") & REC_TX_DT <= as.Date("2025-07-01")) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2025-01-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2025-01-01") ~ "after psr"
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
-two_jan_2025 <- two_jan_2025 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# two_jan_2025 <- filtered_tx_hr %>% filter(`July 2024` == 1 & `January 2025` == 1 & 
+#                                        `January 2023` != 1 &
+#   REC_TX_DT >= as.Date("2024-07-01") & REC_TX_DT <= as.Date("2025-07-01")) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2025-01-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2025-01-01") ~ "after psr"
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
+# two_jan_2025 <- two_jan_2025 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
 #rm(two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
 #   two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022, two_jan_2023,
 #   two_jul_2023, two_jan_2024, two_jul_2024, two_jan_2025)
 
-combined <- bind_rows(two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
+combined <- bind_rows(two_jan_2020, two_aug_2020,
         two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022, two_jan_2023, 
-        two_jul_2023, two_jan_2024, two_jul_2024, two_jan_2025)
+        two_jul_2023, two_jan_2024, two_jul_2024)
 ```
 
 Filter by a full year before and 6 months after the second 1 star PSR came out
@@ -591,27 +591,27 @@ Filter by a full year before and 6 months after the second 1 star PSR came out
 ```{r}
 # don't do January 2018 since there is no previous psr to determine a drop in score
 
-good_jan_2019 <- filtered_tx_ki %>% filter(`October 2018` != 1 & `January 2019` != 1 &
-                                       `January 2018` != 1 &
-  REC_TX_DT >= as.Date("2018-01-01") & REC_TX_DT <= as.Date("2019-07-01")) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
-good_jan_2019 <- good_jan_2019 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# good_jan_2019 <- filtered_tx_hr %>% filter(`October 2018` != 1 & `January 2019` != 1 &
+#                                        `January 2018` != 1 &
+#   REC_TX_DT >= as.Date("2018-01-01") & REC_TX_DT <= as.Date("2019-07-01")) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
+# good_jan_2019 <- good_jan_2019 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# 
+# good_jul_2019 <- filtered_tx_hr %>% filter(`January 2019` != 1 & `July 2019` != 1 &
+#                                        `October 2018` != 1 &
+#   REC_TX_DT >= as.Date("2018-07-01") & REC_TX_DT <= as.Date("2020-01-01")) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
+# good_jul_2019 <- good_jul_2019 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jul_2019 <- filtered_tx_ki %>% filter(`January 2019` != 1 & `July 2019` != 1 &
-                                       `October 2018` != 1 &
-  REC_TX_DT >= as.Date("2018-07-01") & REC_TX_DT <= as.Date("2020-01-01")) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
-good_jul_2019 <- good_jul_2019 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
-
-good_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` != 1 & `January 2020` != 1 &
+good_jan_2020 <- filtered_tx_hr %>% filter(`July 2019` != 1 & `January 2020` != 1 &
                                        `January 2019` != 1 &
   REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2020-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -621,7 +621,7 @@ good_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` != 1 & `January 2020` != 
 good_jan_2020 <- good_jan_2020 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` != 1 & `August 2020` != 1 &
+good_aug_2020 <- filtered_tx_hr %>% filter(`January 2020` != 1 & `August 2020` != 1 &
                                        `July 2019` != 1 &
   REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2021-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -631,7 +631,7 @@ good_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` != 1 & `August 2020` !
 good_aug_2020 <- good_aug_2020 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` != 1 & `January 2021` != 1 &
+good_jan_2021 <- filtered_tx_hr %>% filter(`August 2020` != 1 & `January 2021` != 1 &
                                        `January 2020` != 1 &
   REC_TX_DT >= as.Date("2020-01-01") & REC_TX_DT <= as.Date("2021-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -641,7 +641,7 @@ good_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` != 1 & `January 2021` !
 good_jan_2021 <- good_jan_2021 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` != 1 & `July 2021` != 1 &
+good_jul_2021 <- filtered_tx_hr %>% filter(`January 2021` != 1 & `July 2021` != 1 &
                                        `August 2020` != 1 &
   REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2022-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -651,7 +651,7 @@ good_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` != 1 & `July 2021` != 
 good_jul_2021 <- good_jul_2021 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` != 1 & `January 2022` != 1 &
+good_jan_2022 <- filtered_tx_hr %>% filter(`July 2021` != 1 & `January 2022` != 1 &
                                        `January 2021` != 1 &
   REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2022-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -661,7 +661,7 @@ good_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` != 1 & `January 2022` != 
 good_jan_2022 <- good_jan_2022 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` != 1 & `July 2022` != 1 &
+good_jul_2022 <- filtered_tx_hr %>% filter(`January 2022` != 1 & `July 2022` != 1 &
                                        `July 2021` != 1 &
   REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2023-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -671,7 +671,7 @@ good_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` != 1 & `July 2022` != 
 good_jul_2022 <- good_jul_2022 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` != 1 & `January 2023` != 1 &
+good_jan_2023 <- filtered_tx_hr %>% filter(`July 2022` != 1 & `January 2023` != 1 &
                                        `January 2022` != 1 &
   REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2023-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -681,7 +681,7 @@ good_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` != 1 & `January 2023` != 
 good_jan_2023 <- good_jan_2023 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` != 1 & `July 2023` != 1 &
+good_jul_2023 <- filtered_tx_hr %>% filter(`January 2023` != 1 & `July 2023` != 1 &
                                        `July 2022` != 1 &
   REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2024-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -691,7 +691,7 @@ good_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` != 1 & `July 2023` != 
 good_jul_2023 <- good_jul_2023 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` != 1 & `January 2024` != 1 &
+good_jan_2024 <- filtered_tx_hr %>% filter(`July 2023` != 1 & `January 2024` != 1 &
                                        `January 2023` != 1 &
   REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2024-07-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -701,7 +701,7 @@ good_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` != 1 & `January 2024` != 
 good_jan_2024 <- good_jan_2024 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` != 1 & `July 2024` != 1 &
+good_jul_2024 <- filtered_tx_hr %>% filter(`January 2024` != 1 & `July 2024` != 1 &
                                        `July 2023` != 1 &
   REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2025-01-01")) %>%
     mutate(Transplant_relative_to_psr = case_when(
@@ -711,24 +711,24 @@ good_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` != 1 & `July 2024` != 
 good_jul_2024 <- good_jul_2024 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-good_jan_2025 <- filtered_tx_ki %>% filter(`July 2024` != 1 & `January 2025` != 1 & 
-                                       `January 2023` != 1 &
-  REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2025-07-01")) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2024-07-01") ~ "after psr" 
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
-good_jan_2025 <- good_jan_2025 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# good_jan_2025 <- filtered_tx_hr %>% filter(`July 2024` != 1 & `January 2025` != 1 & 
+#                                        `January 2023` != 1 &
+#   REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2025-07-01")) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2024-07-01") ~ "after psr" 
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
+# good_jan_2025 <- good_jan_2025 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
 
 #rm(good_oct_2018, good_jan_2019, good_jul_2019, good_jan_2020, good_aug_2020,
 #   good_jan_2021, good_jul_2021, good_jan_2022, good_jul_2022, good_jan_2023,
 #   good_jul_2023, good_jan_2024, good_jul_2024)
 
-combined_good <- bind_rows(good_jan_2019, good_jul_2019, good_jan_2020, good_aug_2020,
+combined_good <- bind_rows(good_jan_2020, good_aug_2020,
    good_jan_2021, good_jul_2021, good_jan_2022, good_jul_2022, good_jan_2023,
-   good_jul_2023, good_jan_2024, good_jul_2024, good_jan_2025)
+   good_jul_2023, good_jan_2024, good_jul_2024)
 ```
 
 Only include patients 6 months before 1st bad psr and 6 months after 2nd bad psr
@@ -736,31 +736,31 @@ Only include patients 6 months before 1st bad psr and 6 months after 2nd bad psr
 ```{r}
 # don't do January 2018 since there is no previous psr to determine a drop in score
 
-two_jan_2019 <- filtered_tx_ki %>% filter(`October 2018` == 1 & `January 2019` == 1 &
-                                       `January 2018` != 1 & 
-  ((REC_TX_DT >= as.Date("2018-01-01") & REC_TX_DT <= as.Date("2018-07-01")) |
-  (REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2019-07-01"))
-  )) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
-two_jan_2019 <- two_jan_2019 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# two_jan_2019 <- filtered_tx_hr %>% filter(`October 2018` == 1 & `January 2019` == 1 &
+#                                        `January 2018` != 1 & 
+#   ((REC_TX_DT >= as.Date("2018-01-01") & REC_TX_DT <= as.Date("2018-07-01")) |
+#   (REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2019-07-01"))
+#   )) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
+# two_jan_2019 <- two_jan_2019 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# 
+# two_jul_2019 <- filtered_tx_hr %>% filter(`January 2019` == 1 & `July 2019` == 1 &
+#                                        `October 2018` != 1 &
+#   ((REC_TX_DT >= as.Date("2018-10-01") & REC_TX_DT <= as.Date("2019-01-01")) |
+#   (REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2020-01-01"))
+#   )) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
+# two_jul_2019 <- two_jul_2019 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2019 <- filtered_tx_ki %>% filter(`January 2019` == 1 & `July 2019` == 1 &
-                                       `October 2018` != 1 &
-  ((REC_TX_DT >= as.Date("2018-10-01") & REC_TX_DT <= as.Date("2019-01-01")) |
-  (REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2020-01-01"))
-  )) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
-two_jul_2019 <- two_jul_2019 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
-
-two_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` == 1 & `January 2020` == 1 &
+two_jan_2020 <- filtered_tx_hr %>% filter(`July 2019` == 1 & `January 2020` == 1 &
                                        `January 2019` != 1 &
   ((REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2019-07-01")) |
   (REC_TX_DT >= as.Date("2020-01-01") & REC_TX_DT <= as.Date("2020-07-01"))
@@ -772,7 +772,7 @@ two_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` == 1 & `January 2020` == 1
 two_jan_2020 <- two_jan_2020 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` == 1 & `August 2020` == 1 &
+two_aug_2020 <- filtered_tx_hr %>% filter(`January 2020` == 1 & `August 2020` == 1 &
                                        `July 2019` != 1 &
   ((REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2020-01-01")) |
   (REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2021-01-01"))
@@ -784,7 +784,7 @@ two_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` == 1 & `August 2020` ==
 two_aug_2020 <- two_aug_2020 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` == 1 & `January 2021` == 1 &
+two_jan_2021 <- filtered_tx_hr %>% filter(`August 2020` == 1 & `January 2021` == 1 &
                                        `January 2020` != 1 &
   ((REC_TX_DT >= as.Date("2020-01-01") & REC_TX_DT <= as.Date("2020-07-01")) |
   (REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2021-07-01"))
@@ -796,7 +796,7 @@ two_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` == 1 & `January 2021` ==
 two_jan_2021 <- two_jan_2021 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` == 1 & `July 2021` == 1 &
+two_jul_2021 <- filtered_tx_hr %>% filter(`January 2021` == 1 & `July 2021` == 1 &
                                        `August 2020` != 1 &
   ((REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2021-01-01")) |
   (REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2022-01-01"))
@@ -808,7 +808,7 @@ two_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` == 1 & `July 2021` == 1
 two_jul_2021 <- two_jul_2021 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` == 1 & `January 2022` == 1 &
+two_jan_2022 <- filtered_tx_hr %>% filter(`July 2021` == 1 & `January 2022` == 1 &
                                        `January 2021` != 1 &
   ((REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2021-07-01")) |
   (REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2022-07-01"))
@@ -820,7 +820,7 @@ two_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` == 1 & `January 2022` == 1
 two_jan_2022 <- two_jan_2022 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` == 1 & `July 2022` == 1 &
+two_jul_2022 <- filtered_tx_hr %>% filter(`January 2022` == 1 & `July 2022` == 1 &
                                        `July 2021` != 1 &
   ((REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2022-01-01")) |
   (REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2023-01-01"))
@@ -832,7 +832,7 @@ two_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` == 1 & `July 2022` == 1
 two_jul_2022 <- two_jul_2022 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` == 1 & `January 2023` == 1 &
+two_jan_2023 <- filtered_tx_hr %>% filter(`July 2022` == 1 & `January 2023` == 1 &
                                        `January 2022` != 1 &
   ((REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2022-07-01")) |
   (REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2023-07-01"))
@@ -844,7 +844,7 @@ two_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` == 1 & `January 2023` == 1
 two_jan_2023 <- two_jan_2023 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` == 1 & `July 2023` == 1 &
+two_jul_2023 <- filtered_tx_hr %>% filter(`January 2023` == 1 & `July 2023` == 1 &
                                        `July 2022` != 1 &
   ((REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2023-01-01")) |
   (REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2024-01-01"))
@@ -856,7 +856,7 @@ two_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` == 1 & `July 2023` == 1
 two_jul_2023 <- two_jul_2023 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` == 1 & `January 2024` == 1 &
+two_jan_2024 <- filtered_tx_hr %>% filter(`July 2023` == 1 & `January 2024` == 1 &
                                        `January 2023` != 1 &
   ((REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2023-07-01")) |
   (REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2024-07-01"))
@@ -868,7 +868,7 @@ two_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` == 1 & `January 2024` == 1
 two_jan_2024 <- two_jan_2024 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` == 1 & `July 2024` == 1 &
+two_jul_2024 <- filtered_tx_hr %>% filter(`January 2024` == 1 & `July 2024` == 1 &
                                        `July 2023` != 1 &
   ((REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2024-01-01")) |
   (REC_TX_DT >= as.Date("2024-07-01") & REC_TX_DT <= as.Date("2025-01-01"))
@@ -880,17 +880,17 @@ two_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` == 1 & `July 2024` == 1
 two_jul_2024 <- two_jul_2024 %>%
   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
-two_jan_2025 <- filtered_tx_ki %>% filter(`July 2024` == 1 & `January 2025` == 1 & 
-                                       `January 2023` != 1 &
-  ((REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2024-07-01")) |
-  (REC_TX_DT >= as.Date("2025-01-01") & REC_TX_DT <= as.Date("2025-07-01"))
-  )) %>%
-    mutate(Transplant_relative_to_psr = case_when(
-           REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
-           REC_TX_DT >= as.Date("2024-07-01") ~ "after psr" 
-           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
-two_jan_2025 <- two_jan_2025 %>%
-  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+# two_jan_2025 <- filtered_tx_hr %>% filter(`July 2024` == 1 & `January 2025` == 1 & 
+#                                        `January 2023` != 1 &
+#   ((REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2024-07-01")) |
+#   (REC_TX_DT >= as.Date("2025-01-01") & REC_TX_DT <= as.Date("2025-07-01"))
+#   )) %>%
+#     mutate(Transplant_relative_to_psr = case_when(
+#            REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
+#            REC_TX_DT >= as.Date("2024-07-01") ~ "after psr" 
+#            ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
+# two_jan_2025 <- two_jan_2025 %>%
+#   mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
 
 
 #rm(two_oct_2018, two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
@@ -947,8 +947,8 @@ add_groups <- function(data) {
 
 }
 
-two_jan_2019 %>% mutate(Report_Month = "January 2019")
-two_jul_2019 %>% mutate(Report_Month = "July 2019")
+# two_jan_2019 %>% mutate(Report_Month = "January 2019")
+# two_jul_2019 %>% mutate(Report_Month = "July 2019")
 two_jan_2020 %>% mutate(Report_Month = "January 2020")
 two_aug_2020 %>% mutate(Report_Month = "August 2020")
 two_jan_2021 %>% mutate(Report_Month = "January 2021")
@@ -959,11 +959,11 @@ two_jan_2023 %>% mutate(Report_Month = "January 2023")
 two_jul_2023 %>% mutate(Report_Month = "July 2023")
 two_jan_2024 %>% mutate(Report_Month = "January 2024")
 two_jul_2024 %>% mutate(Report_Month = "July 2024")
-two_jan_2025 %>% mutate(Report_Month = "January 2025")
+# two_jan_2025 %>% mutate(Report_Month = "January 2025")
 
 
-two_jan_2019 <- add_groups(two_jan_2019)
-two_jul_2019 <- add_groups(two_jul_2019)
+# two_jan_2019 <- add_groups(two_jan_2019)
+# two_jul_2019 <- add_groups(two_jul_2019)
 two_jan_2020 <- add_groups(two_jan_2020)
 two_aug_2020 <- add_groups(two_aug_2020)
 two_jan_2021 <- add_groups(two_jan_2021)
@@ -974,7 +974,7 @@ two_jan_2023 <- add_groups(two_jan_2023)
 two_jul_2023 <- add_groups(two_jul_2023)
 two_jan_2024 <- add_groups(two_jan_2024)
 two_jul_2024 <- add_groups(two_jul_2024)
-two_jan_2025 <- add_groups(two_jan_2025)
+# two_jan_2025 <- add_groups(two_jan_2025)
 
 ```
 
@@ -1000,8 +1000,8 @@ add_transplant_volume <- function(df, center_col = "REC_CTR_CD") {
     left_join(center_groups, by = center_col)
 }
 
-two_jan_2019 <- add_transplant_volume(two_jan_2019)
-two_jul_2019 <- add_transplant_volume(two_jul_2019)
+# two_jan_2019 <- add_transplant_volume(two_jan_2019)
+# two_jul_2019 <- add_transplant_volume(two_jul_2019)
 two_jan_2020 <- add_transplant_volume(two_jan_2020)
 two_aug_2020 <- add_transplant_volume(two_aug_2020)
 two_jan_2021 <- add_transplant_volume(two_jan_2021)
@@ -1012,11 +1012,11 @@ two_jan_2023 <- add_transplant_volume(two_jan_2023)
 two_jul_2023 <- add_transplant_volume(two_jul_2023)
 two_jan_2024 <- add_transplant_volume(two_jan_2024)
 two_jul_2024 <- add_transplant_volume(two_jul_2024)
-two_jan_2025 <- add_transplant_volume(two_jan_2025)
+# two_jan_2025 <- add_transplant_volume(two_jan_2025)
 
-combined <- bind_rows(two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
+combined <- bind_rows(two_jan_2020, two_aug_2020,
    two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022, two_jan_2023,
-   two_jul_2023, two_jan_2024, two_jul_2024, two_jan_2025)
+   two_jul_2023, two_jan_2024, two_jul_2024)
 
 combined <- combined %>% mutate(psr_period = ifelse(`Transplant_relative_to_psr` == "before psr", 0, 1))
 
@@ -1174,8 +1174,8 @@ rate_per_month <- function(data) {
   
 }
 
-tr_jan_2019 <- rate_per_month(two_jan_2019)
-tr_jul_2019 <- rate_per_month(two_jul_2019)
+# tr_jan_2019 <- rate_per_month(two_jan_2019)
+# tr_jul_2019 <- rate_per_month(two_jul_2019)
 tr_jan_2020 <- rate_per_month(two_jan_2020)
 tr_aug_2020 <- rate_per_month(two_aug_2020)
 tr_jan_2021 <- rate_per_month(two_jan_2021)
@@ -1186,11 +1186,11 @@ tr_jan_2023 <- rate_per_month(two_jan_2023)
 tr_jul_2023 <- rate_per_month(two_jul_2023)
 tr_jan_2024 <- rate_per_month(two_jan_2024)
 tr_jul_2024 <- rate_per_month(two_jul_2024)
-tr_jan_2025 <- rate_per_month(two_jan_2025)
+# tr_jan_2025 <- rate_per_month(two_jan_2025)
 
-combined_tr <- bind_rows(tr_jan_2019, tr_jul_2019, tr_jan_2020,
+combined_tr <- bind_rows(tr_jan_2020,
   tr_aug_2020, tr_jan_2021, tr_jul_2021, tr_jan_2022, tr_jul_2022, tr_jan_2023,
-  tr_jul_2023, tr_jan_2024, tr_jul_2024, tr_jan_2025)
+  tr_jul_2023, tr_jan_2024, tr_jul_2024)
 
 
 t.test(combined_tr$`before psr`, combined_tr$`after psr`, paired = TRUE)
@@ -1211,9 +1211,9 @@ combined_tr <- combined_tr %>%
 
 
 
-rm(tr_jan_2019, tr_jul_2019, tr_jan_2020, tr_aug_2020,
+rm(tr_jan_2020, tr_aug_2020,
    tr_jan_2021, tr_jul_2021, tr_jan_2022, tr_jul_2022,
-   tr_jan_2023, tr_jul_2023, tr_jan_2024, tr_jul_2024, tr_jan_2025)
+   tr_jan_2023, tr_jul_2023, tr_jan_2024, tr_jul_2024)
 
 
 ```
