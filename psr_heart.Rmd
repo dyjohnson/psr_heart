@@ -1,0 +1,1927 @@
+## loading libraries and getting the data frames created based on center performance
+
+load all the libraries
+```{r}
+library(readxl) # used for reading excel files
+library(tidyverse) # used for data manipulation and visualization
+library(lubridate) # used for date manipulation
+library(dplyr) # used for data manipulation
+library(purrr) # used for mapping functions
+library(tidyr) # used for data tidying
+library(haven) # used for reading SAS files
+library(ggplot2) # used for graphing
+library(forcats) # used for factor manipulation
+library(survival) # used for survival analysis
+library(survminer) # used for survival analysis visualization
+library(lme4) # used for mixed effects model analysis
+library(lmerTest) # used for mixed effects model analysis
+library(broom.mixed) # used for mixed effects model analysis
+library(table1) # used for creation of table 1
+
+```
+
+Load in tx_ki data set and filter as needed
+Load in cand_kips data set to help calculate EPTS
+```{r}
+tx_ki <- read_sas("C:/Users/mwhite10/Downloads/pubsaf2506/tx_ki.sas7bdat")
+cand_kipa <- read_sas("C:/Users/mwhite10/Downloads/pubsaf2506/cand_kipa.sas7bdat")
+
+tx_ki <- tx_ki %>% filter(DON_TY == "C") # (deceased donors only)
+tx_ki <- tx_ki %>% filter(REC_AGE_AT_TX >= 18)
+```
+
+
+Read in excel workbook of kidney tiers and the respective sheet names of that workbook
+```{r}
+kidney_tiers_excel <- "C:/Users/mwhite10/Downloads/kidney_tiers (1).xlsx"
+sheet_names <- excel_sheets(kidney_tiers_excel)
+```
+
+
+Function that reads each sheet and adds columns by year (filter out children's hospitals)
+```{r}
+read_sheet <- function(sheet_name) {
+  read_excel(kidney_tiers_excel, sheet = sheet_name) %>%
+    select(Full_Name = ENTIRE_NAME, Center_Code = CTR_CD, Score = GSR_CAAD_RATING_C1Y) %>%
+    filter(!str_detect(tolower(Full_Name), "children")) %>% # remove children's hospitals
+    group_by(Center_Code) %>% # groups together all the years so they don't appear multiple times
+     summarise(!!sheet_name := first(na.omit(Score)), .groups = "drop")
+    # remove missing NA values (picks the first non-missing NA value in the group and discards rest)
+}
+```
+
+
+Create the data set based on the excel workbook and merge all the data frames
+that were created from the function
+```{r}
+kidney_tiers_combined <- purrr::map(sheet_names, read_sheet) %>%
+  reduce(full_join, by = "Center_Code")
+```
+
+
+Joins all the data so that the columns of tiers get matched with the transplant centers
+```{r}
+filtered_tx_ki <- tx_ki %>%
+  inner_join(kidney_tiers_combined, by = c("REC_CTR_CD" = "Center_Code"))
+```
+
+
+## impute data as needed and run functions for KDRI to KDPI and EPTS raw to EPTS
+
+Impute data so that everyone has a KDPI and other stuff such as BMI and
+for table1 cleanliness
+```{r}
+# impute creatinine to be 0.92 when it is NA
+median_creat <- median(filtered_tx_ki$DON_CREAT, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_CREAT = ifelse(is.na(DON_CREAT), median_creat, DON_CREAT))
+
+# impute height to be 172 cm when it is NA
+median_height <- median(filtered_tx_ki$DON_HGT_CM, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_HGT_CM = ifelse(is.na(DON_HGT_CM),
+                                                   median_height, DON_HGT_CM))
+
+# impute age to be 39 when it is NA
+median_age <- median(filtered_tx_ki$DON_AGE, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_AGE = ifelse(is.na(DON_AGE), median_age, DON_AGE))
+
+# impute weight to be 77.8 kg when it is NA
+median_weight <- median(filtered_tx_ki$DON_WGT_KG, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_WGT_KG = ifelse(is.na(DON_WGT_KG),
+                                                   median_weight, DON_WGT_KG))
+
+# impute hypertension to be 0 when it is NA
+median_htn <- median(filtered_tx_ki$DON_HTN, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_HTN = ifelse(is.na(DON_HTN), median_htn, DON_HTN))
+
+# impute diabetes to be 1 when there is NA
+median_diab <- median(filtered_tx_ki$DON_HIST_DIAB, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(DON_HIST_DIAB = ifelse(is.na(DON_HIST_DIAB),
+                                                      median_diab, DON_HIST_DIAB))
+
+# if there is any NAs for DON_CAD_DON_COD then make it a 2
+filtered_tx_ki <- filtered_tx_ki %>%
+  mutate(DON_CAD_DON_COD = ifelse(is.na(DON_CAD_DON_COD), 2, DON_CAD_DON_COD))
+
+# BMI
+median_bmi <- median(filtered_tx_ki$REC_BMI, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(REC_BMI = ifelse(is.na(REC_BMI),
+                                                       median_bmi, REC_BMI))
+
+# stay at hospital after transplant
+median_stay <- median(filtered_tx_ki$REC_POSTX_LOS, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(REC_POSTX_LOS = ifelse(is.na(REC_POSTX_LOS),
+                                      median_stay, REC_POSTX_LOS))
+
+# pretransplant dialysis
+median_dialysis <- median(filtered_tx_ki$REC_PRETX_DIAL, na.rm = TRUE)
+filtered_tx_ki <- filtered_tx_ki %>% mutate(REC_PRETX_DIAL = ifelse(is.na(REC_PRETX_DIAL),
+                                                      median_dialysis, REC_PRETX_DIAL))
+
+# create new column for death date to ensure that everyone has a death date cause one of
+# these columns might have a date while others might be Na
+filtered_tx_ki <- filtered_tx_ki %>%
+  mutate(death_dt = pmax(TFL_DEATH_DT, PERS_SSA_DEATH_DT, PERS_OPTN_DEATH_DT, na.rm = TRUE))
+
+
+```
+
+
+KDRI calculation
+```{r}
+kdri_calculation <- function(DON_AGE, DON_HGT_CM, DON_WGT_KG, DON_CREAT,
+                             DON_CAD_DON_COD, DON_HTN, DON_HIST_DIAB, DON_TY) {
+
+  age = DON_AGE
+  height = DON_HGT_CM
+  weight = DON_WGT_KG
+  serum_creat = DON_CREAT
+  
+  hypertension <- ifelse(is.na(DON_HTN), .38103548574753, DON_HTN)
+  
+  modality_death <- ifelse(DON_CAD_DON_COD == 2, 1, 0)
+
+  diabetes <- ifelse(DON_HIST_DIAB > 1 & DON_HIST_DIAB < 6, 1,
+                     ifelse(DON_HIST_DIAB == 1, 0, .14911770409153))
+  
+  dcd <- ifelse(DON_TY == "C", 1, 0)
+  
+  score <- ((0.0092 * (age-40)
+            + 0.0113 * (age - 18) * (age < 18)
+            + 0.0067 * (age - 50) * (age > 50))
+            - (0.0557 * ((height - 170) / 10))
+            - (0.0333 * ((weight - 80) / 5) * (weight < 80))
+            + (0.1106 * hypertension)
+            + (0.2577 * diabetes)
+            + (0.0743 * modality_death)
+            + (0.2128 * (serum_creat - 1)
+            - 0.2199 * (serum_creat - 1) * (serum_creat > 1.5))
+            + (0.1966 * dcd))
+  
+  kdri_score <- exp(score) / 1.30900852563932
+
+  return(kdri_score)
+
+}
+```
+
+KDPI calculation with mapping table
+```{r}
+# determine kdpi percentile based on KDRI score
+get_kdpi_percentile <- function(kdri_score) {
+  
+  # Lower bounds from the 2022 KDPI mapping table
+  kdri_cutoffs <- c(
+    0.00000000000000, 0.45068731085587, 0.53693152638850, 0.56012914599981, 0.57594408135238,
+    0.59019546284842, 0.60390915137906, 0.61387036565312, 0.62571423608426, 0.63467545579118,
+    0.64427378967024, 0.65244952181274, 0.66184657879897, 0.67125814175790, 0.68047193193158,
+    0.68830555161621, 0.69666020072924, 0.70388414439727, 0.71153298410291, 0.71899454804265,
+    0.72842289189164, 0.73652249238699, 0.74543636742703, 0.75351564051001, 0.76215264341252,
+    0.77078297978634, 0.77778005227287, 0.78611868125808, 0.79452033073732, 0.80227687182006,
+    0.81068840950830, 0.81940279406454, 0.82863334797177, 0.83699138271781, 0.84490126552511,
+    0.85263689336860, 0.86220561525508, 0.87170736326378, 0.88042590645531, 0.88934192133808,
+    0.89803565732055, 0.90760546566724, 0.91711399269845, 0.92665541420424, 0.93482914035115,
+    0.94504238184167, 0.95320582391708, 0.96243427199884, 0.97141500347254, 0.97960925718515,
+    0.99082682863388, 1.00000000000001, 1.01065485901958, 1.02157391917041, 1.03181408023206,
+    1.04290709369499, 1.05300343580120, 1.06334382623829, 1.07439584185308, 1.08577986242574,
+    1.09544918746511, 1.10705628384487, 1.11997738822194, 1.12942030426358, 1.14185541457440,
+    1.15234442314801, 1.16399551477489, 1.17656325837651, 1.19018468911221, 1.20213422269647,
+    1.21567283358572, 1.22791608907198, 1.24141082631924, 1.25377938288031, 1.26877072165772,
+    1.28193361666114, 1.29853083455681, 1.31014588815420, 1.32455174430608, 1.34049975511985,
+    1.35731773146750, 1.37463535009464, 1.39224716050131, 1.40773678250452, 1.42548384439408,
+    1.44443536742566, 1.46479968014262, 1.48742806263682, 1.50968118989544, 1.53317154635861,
+    1.56311479808836, 1.59606064434504, 1.62623982811626, 1.66260973272395, 1.69451827350295,
+    1.73922305956362, 1.79071556331901, 1.85341242865515, 1.93023256569179, 2.03513854165712,
+    2.20440690637111, 9999999999
+  )
+  
+  # percentiles  going from 0-100
+  kdpi_percentiles <- 0:(length(kdri_cutoffs) - 2)
+  
+  # find the correct index and include the leftmost value but don't include
+  # the rightmost value
+  idx <- findInterval(kdri_score, kdri_cutoffs, rightmost.closed = FALSE, left.open = TRUE)
+  
+  # return the corresponding percentile
+  return(kdpi_percentiles[idx])
+}
+
+```
+
+add KDPI values to filtered_tx_ki
+```{r}
+#calculate KDPI for all patients
+kdri_calculated <- kdri_calculation(
+                filtered_tx_ki$DON_AGE,
+                filtered_tx_ki$DON_HGT_CM,
+                filtered_tx_ki$DON_WGT_KG,
+                filtered_tx_ki$DON_CREAT,
+                filtered_tx_ki$DON_CAD_DON_COD,
+                filtered_tx_ki$DON_HTN,
+                filtered_tx_ki$DON_HIST_DIAB,
+                filtered_tx_ki$DON_TY
+              )
+
+# add calculated kdri as a column to filtered_tx_ki data frame
+filtered_tx_ki$KDRI_raw <- kdri_calculated
+
+filtered_tx_ki$KDPI <- get_kdpi_percentile(filtered_tx_ki$KDRI_raw)
+
+# add groups for the KDPI values
+filtered_tx_ki <- mutate(filtered_tx_ki,
+                       'KDPI_group' = case_when(
+                        KDPI <= 20 ~ "<=20",
+                        KDPI > 20 & KDPI <= 35 ~ "20-35",
+                        KDPI > 35 & KDPI <= 85 ~ "35-85",
+                        KDPI > 85 ~ ">85"
+                       ))
+filtered_tx_ki <- filtered_tx_ki %>%
+  mutate(KDPI_group = factor(KDPI_group, levels = c("<=20", "20-35", "35-85", ">85")))
+
+```
+
+
+EPTS raw calculation
+```{r}
+# add the dialysis date to filtered_tx_ki for epts calculation
+filtered_tx_ki <- filtered_tx_ki %>%
+  left_join(
+    cand_kipa %>% select(PX_ID, CAN_DIAL_DT),
+    by = "PX_ID"
+  )
+
+# add diabetes status to filtered_tx_ki
+filtered_tx_ki <- filtered_tx_ki %>% 
+  mutate(
+  diabetes = case_when(
+      CAN_DIAB_TY == '2' | CAN_DIAB_TY == '3' | CAN_DIAB_TY == '4' | CAN_DIAB_TY == '5' ~ '1',
+      TRUE ~ '0')
+  )
+
+# calculate time on dialysis in years
+filtered_tx_ki <- filtered_tx_ki %>%
+  mutate(
+    dialysis_time_at_transplant = case_when(
+      is.na(CAN_DIAL_DT) ~ 0,
+      is.na(REC_TX_DT) ~ NA_real_,
+      TRUE ~ as.numeric(difftime(REC_TX_DT, CAN_DIAL_DT, units = "weeks")) / 52.25
+    )
+  )
+
+# replace negative times on dialysis with 0
+filtered_tx_ki <- filtered_tx_ki %>%
+  mutate(
+    dialysis_time_at_transplant = if_else(
+      dialysis_time_at_transplant < 0,
+      0,
+      dialysis_time_at_transplant
+    )
+  )
+
+# add age, previous tx, and diabetes category to filtered_tx_ki
+filtered_tx_ki <- filtered_tx_ki %>% mutate(
+  age_tx = REC_AGE_AT_TX,
+  prev_tx = CAN_PREV_TX,
+  diabetes_cat_tx = case_when(
+    CAN_DIAB_TY == '2' | CAN_DIAB_TY == '3' | CAN_DIAB_TY == '4' |
+    CAN_DIAB_TY == '5' ~ '1', TRUE ~ '0')
+  )
+
+# calculate raw EPTS score
+filtered_tx_ki <- filtered_tx_ki %>% mutate(
+  raw_epts = 
+         0.047*pmax(age_tx - 25, 0) - 
+         0.015*(diabetes_cat_tx==1)*pmax(age_tx - 25, 0) +
+         0.398*prev_tx - 0.237*(diabetes_cat_tx==1)*prev_tx +
+         0.315*log(dialysis_time_at_transplant + 1) - 
+         0.099*(diabetes_cat_tx==1)*log(dialysis_time_at_transplant + 1) +
+         0.130*(dialysis_time_at_transplant == 0) - 
+         0.348*(diabetes_cat_tx==1)*(dialysis_time_at_transplant == 0) +  
+         1.262*(diabetes_cat_tx==1)
+  )
+
+
+```
+
+
+EPTS mapping table
+```{r}
+filtered_tx_ki <- filtered_tx_ki %>%
+  mutate(percentile_epts = case_when(
+           raw_epts <= 0.01842385502984 ~ 0,
+           raw_epts <= 0.23587063655031 ~ 1,
+           raw_epts <= 0.41885215605749 ~ 2,
+           raw_epts <= 0.52800000000000 ~ 3,
+           raw_epts <= 0.62852561015766 ~ 4,
+           
+           raw_epts <= 0.71352703627652 ~ 5,
+           raw_epts <= 0.79220296573099 ~ 6,
+           raw_epts <= 0.86714433496842 ~ 7,
+           raw_epts <= 0.93047980835044 ~ 8,
+           raw_epts <= 0.99391854893908 ~ 9,
+           
+           raw_epts <= 1.05598976270380 ~ 10,
+           raw_epts <= 1.11434794060852 ~ 11,
+           raw_epts <= 1.17045574165807 ~ 12,
+           raw_epts <= 1.22030049020253 ~ 13,
+           raw_epts <= 1.27212500074301 ~ 14,
+           
+           raw_epts <= 1.31913766912690 ~ 15,
+           raw_epts <= 1.36438535249829 ~ 16,
+           raw_epts <= 1.41168240930869 ~ 17,
+           raw_epts <= 1.45433196440794 ~ 18,
+           raw_epts <= 1.49473716632444 ~ 19,
+           
+           raw_epts <= 1.53514236824093 ~ 20,
+           raw_epts <= 1.57300507228037 ~ 21,
+           raw_epts <= 1.60810335386721 ~ 22,
+           raw_epts <= 1.64297604380561 ~ 23,
+           raw_epts <= 1.67354110859117 ~ 24,
+           
+           raw_epts <= 1.70255373032170 ~ 25,
+           raw_epts <= 1.73150650239562 ~ 26,
+           raw_epts <= 1.75869376757638 ~ 27,
+           raw_epts <= 1.78477960301164 ~ 28,
+           raw_epts <= 1.81180219028063 ~ 29,
+           
+           raw_epts <= 1.83683495289066 ~ 30,
+           raw_epts <= 1.86060232717317 ~ 31,
+           raw_epts <= 1.88375164234518 ~ 32,
+           raw_epts <= 1.90727234572108 ~ 33,
+           raw_epts <= 1.92941067761807 ~ 34,
+           
+           raw_epts <= 1.95149964313427 ~ 35,
+           raw_epts <= 1.97370841889117 ~ 36,
+           raw_epts <= 1.99414162335253 ~ 37,
+           raw_epts <= 2.01486542476192 ~ 38,
+           raw_epts <= 2.03323308735222 ~ 39,
+           
+           raw_epts <= 2.05397604380561 ~ 40,
+           raw_epts <= 2.07327619854998 ~ 41,
+           raw_epts <= 2.09202182261888 ~ 42,
+           raw_epts <= 2.11055715263518 ~ 43,
+           raw_epts <= 2.12710952613370 ~ 44,
+           
+           raw_epts <= 2.14469472963723 ~ 45,
+           raw_epts <= 2.16206639288159 ~ 46,
+           raw_epts <= 2.17895804742641 ~ 47,
+           raw_epts <= 2.19533620671360 ~ 48,
+           raw_epts <= 2.21202975619422 ~ 49,
+           
+           raw_epts <= 2.22830663928816 ~ 50,
+           raw_epts <= 2.24486516084873 ~ 51,
+           raw_epts <= 2.25934770704997 ~ 52,
+           raw_epts <= 2.27457912196537 ~ 53,
+           raw_epts <= 2.29007370896616 ~ 54,
+           
+           raw_epts <= 2.30555527524319 ~ 55,
+           raw_epts <= 2.32162833675565 ~ 56,
+           raw_epts <= 2.33676297950084 ~ 57,
+           raw_epts <= 2.35264238040105 ~ 58,
+           raw_epts <= 2.36804654346338 ~ 59,
+           
+           raw_epts <= 2.38288012607080 ~ 60,
+           raw_epts <= 2.39744314980323 ~ 61,
+           raw_epts <= 2.41176454483231 ~ 62,
+           raw_epts <= 2.42661080994812 ~ 63,
+           raw_epts <= 2.44143904753026 ~ 64,
+           
+           raw_epts <= 2.45616599664439 ~ 65,
+           raw_epts <= 2.47046406570842 ~ 66,
+           raw_epts <= 2.48541673804140 ~ 67,
+           raw_epts <= 2.50082593655723 ~ 68,
+           raw_epts <= 2.51575906913073 ~ 69,
+           
+           raw_epts <= 2.53179041411307 ~ 70,
+           raw_epts <= 2.54847145496397 ~ 71,
+           raw_epts <= 2.56450211494358 ~ 72,
+           raw_epts <= 2.58056343072585 ~ 73,
+           raw_epts <= 2.59622536132146 ~ 74,
+           
+           raw_epts <= 2.61220575225961 ~ 75,
+           raw_epts <= 2.62980229727812 ~ 76,
+           raw_epts <= 2.64633742797854 ~ 77,
+           raw_epts <= 2.66270836678796 ~ 78,
+           raw_epts <= 2.68071428443369 ~ 79,
+           
+           raw_epts <= 2.69965721597721 ~ 80,
+           raw_epts <= 2.71924640657084 ~ 81,
+           raw_epts <= 2.73853621699103 ~ 82,
+           raw_epts <= 2.75778147760295 ~ 83,
+           raw_epts <= 2.77728756159785 ~ 84,
+           
+           raw_epts <= 2.79719224080293 ~ 85,
+           raw_epts <= 2.81884538728167 ~ 86,
+           raw_epts <= 2.83956718767238 ~ 87,
+           raw_epts <= 2.86117343797221 ~ 88,
+           raw_epts <= 2.88458357309819 ~ 89,
+           
+           raw_epts <= 2.90679669457193 ~ 90,
+           raw_epts <= 2.93187604974332 ~ 91,
+           raw_epts <= 2.95563732458239 ~ 92,
+           raw_epts <= 2.98192663471240 ~ 93,
+           raw_epts <= 3.01041956645050 ~ 94,
+           
+           raw_epts <= 3.04211557588171 ~ 95,
+           raw_epts <= 3.07653689699372 ~ 96,
+           raw_epts <= 3.11838513945413 ~ 97,
+           raw_epts <= 3.17159971150431 ~ 98,
+           raw_epts <= 3.24849418211424 ~ 99,
+           TRUE ~ 100)) 
+  
+## Extra line to remove missings
+filtered_tx_ki$percentile_epts[is.na(filtered_tx_ki$raw_epts)] <- NA
+
+
+filtered_tx_ki <- mutate(filtered_tx_ki,
+                       'EPTS_group' = case_when(
+                        percentile_epts <= 20 ~ "<=20",
+                        percentile_epts > 20 ~ ">20"
+                       ))
+
+```
+
+
+
+## filtered data based on good/bad centers
+
+Filter by 6 months before and after the second 1 star PSR came out
+**this filters only people who were transplanted and is based on 1 year graft survival**
+```{r}
+two_jan_2019 <- filtered_tx_ki %>% filter(`October 2018` == 1 & `January 2019` == 1 &
+                                       `January 2018` != 1 &
+  REC_TX_DT >= as.Date("2018-10-01") & REC_TX_DT <= as.Date("2019-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
+two_jan_2019 <- two_jan_2019 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2019 <- filtered_tx_ki %>% filter(`January 2019` == 1 & `July 2019` == 1 &
+                                       `October 2018` != 1 &
+  REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2020-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
+two_jul_2019 <- two_jul_2019 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` == 1 & `January 2020` == 1 &
+                                       `January 2019` != 1 &
+  REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2020-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2020-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2020-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2020-01-01")))
+two_jan_2020 <- two_jan_2020 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` == 1 & `August 2020` == 1 &
+                                       `July 2019` != 1 &
+  REC_TX_DT >= as.Date("2020-02-01") & REC_TX_DT <= as.Date("2021-02-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2020-08-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2020-08-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2020-08-01")))
+two_aug_2020 <- two_aug_2020 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` == 1 & `January 2021` == 1 &
+                                       `January 2020` != 1 &
+  REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2021-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2021-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2021-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2021-01-01")))
+two_jan_2021 <- two_jan_2021 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` == 1 & `July 2021` == 1 &
+                                       `August 2020` != 1 &
+  REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2022-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2021-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2021-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2021-07-01")))
+two_jul_2021 <- two_jul_2021 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` == 1 & `January 2022` == 1 &
+                                       `January 2021` != 1 &
+  REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2022-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2022-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2022-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2022-01-01")))
+two_jan_2022 <- two_jan_2022 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` == 1 & `July 2022` == 1 &
+                                       `July 2021` != 1 &
+  REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2023-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2022-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2022-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2022-07-01")))
+two_jul_2022 <- two_jul_2022 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` == 1 & `January 2023` == 1 &
+                                       `January 2022` != 1 &
+  REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2023-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2023-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2023-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2023-01-01")))
+two_jan_2023 <- two_jan_2023 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` == 1 & `July 2023` == 1 &
+                                       `July 2022` != 1 &
+  REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2024-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2023-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2023-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2023-07-01")))
+two_jul_2023 <- two_jul_2023 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` == 1 & `January 2024` == 1 &
+                                       `January 2023` != 1 &
+  REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2024-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2024-01-01")))
+two_jan_2024 <- two_jan_2024 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` == 1 & `July 2024` == 1 &
+                                       `July 2023` != 1 &
+  REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2025-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2024-07-01")))
+two_jul_2024<- two_jul_2024 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2025 <- filtered_tx_ki %>% filter(`July 2024` == 1 & `January 2025` == 1 & 
+                                       `January 2023` != 1 &
+  REC_TX_DT >= as.Date("2024-07-01") & REC_TX_DT <= as.Date("2025-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2025-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2025-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
+two_jan_2025 <- two_jan_2025 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+#rm(two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
+#   two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022, two_jan_2023,
+#   two_jul_2023, two_jan_2024, two_jul_2024, two_jan_2025)
+
+combined <- bind_rows(two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
+        two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022, two_jan_2023, 
+        two_jul_2023, two_jan_2024, two_jul_2024, two_jan_2025)
+```
+
+Filter by a full year before and 6 months after the second 1 star PSR came out
+**this filters only people who were transplanted and is based on 1 year graft survival**
+```{r}
+# don't do January 2018 since there is no previous psr to determine a drop in score
+
+good_jan_2019 <- filtered_tx_ki %>% filter(`October 2018` != 1 & `January 2019` != 1 &
+                                       `January 2018` != 1 &
+  REC_TX_DT >= as.Date("2018-01-01") & REC_TX_DT <= as.Date("2019-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
+good_jan_2019 <- good_jan_2019 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jul_2019 <- filtered_tx_ki %>% filter(`January 2019` != 1 & `July 2019` != 1 &
+                                       `October 2018` != 1 &
+  REC_TX_DT >= as.Date("2018-07-01") & REC_TX_DT <= as.Date("2020-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
+good_jul_2019 <- good_jul_2019 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` != 1 & `January 2020` != 1 &
+                                       `January 2019` != 1 &
+  REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2020-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2020-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2020-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2020-01-01")))
+good_jan_2020 <- good_jan_2020 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` != 1 & `August 2020` != 1 &
+                                       `July 2019` != 1 &
+  REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2021-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2020-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2020-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2020-07-01")))
+good_aug_2020 <- good_aug_2020 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` != 1 & `January 2021` != 1 &
+                                       `January 2020` != 1 &
+  REC_TX_DT >= as.Date("2020-01-01") & REC_TX_DT <= as.Date("2021-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2021-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2021-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2021-01-01")))
+good_jan_2021 <- good_jan_2021 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` != 1 & `July 2021` != 1 &
+                                       `August 2020` != 1 &
+  REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2022-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2021-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2021-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2021-07-01")))
+good_jul_2021 <- good_jul_2021 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` != 1 & `January 2022` != 1 &
+                                       `January 2021` != 1 &
+  REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2022-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2022-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2022-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2022-01-01")))
+good_jan_2022 <- good_jan_2022 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` != 1 & `July 2022` != 1 &
+                                       `July 2021` != 1 &
+  REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2023-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2022-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2022-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2022-07-01")))
+good_jul_2022 <- good_jul_2022 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` != 1 & `January 2023` != 1 &
+                                       `January 2022` != 1 &
+  REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2023-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2023-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2023-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2023-01-01")))
+good_jan_2023 <- good_jan_2023 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` != 1 & `July 2023` != 1 &
+                                       `July 2022` != 1 &
+  REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2024-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2023-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2023-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2023-07-01")))
+good_jul_2023 <- good_jul_2023 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` != 1 & `January 2024` != 1 &
+                                       `January 2023` != 1 &
+  REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2024-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2024-01-01")))
+good_jan_2024 <- good_jan_2024 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` != 1 & `July 2024` != 1 &
+                                       `July 2023` != 1 &
+  REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2025-01-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2024-07-01")))
+good_jul_2024 <- good_jul_2024 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+good_jan_2025 <- filtered_tx_ki %>% filter(`July 2024` != 1 & `January 2025` != 1 & 
+                                       `January 2023` != 1 &
+  REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2025-07-01")) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-07-01") ~ "after psr" 
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
+good_jan_2025 <- good_jan_2025 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+
+#rm(good_oct_2018, good_jan_2019, good_jul_2019, good_jan_2020, good_aug_2020,
+#   good_jan_2021, good_jul_2021, good_jan_2022, good_jul_2022, good_jan_2023,
+#   good_jul_2023, good_jan_2024, good_jul_2024)
+
+combined_good <- bind_rows(good_jan_2019, good_jul_2019, good_jan_2020, good_aug_2020,
+   good_jan_2021, good_jul_2021, good_jan_2022, good_jul_2022, good_jan_2023,
+   good_jul_2023, good_jan_2024, good_jul_2024, good_jan_2025)
+```
+
+Only include patients 6 months before 1st bad psr and 6 months after 2nd bad psr
+**this filters only people who were transplanted and is based on 1 year graft survival**
+```{r}
+# don't do January 2018 since there is no previous psr to determine a drop in score
+
+two_jan_2019 <- filtered_tx_ki %>% filter(`October 2018` == 1 & `January 2019` == 1 &
+                                       `January 2018` != 1 & 
+  ((REC_TX_DT >= as.Date("2018-01-01") & REC_TX_DT <= as.Date("2018-07-01")) |
+  (REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2019-07-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2019-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2019-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-01-01")))
+two_jan_2019 <- two_jan_2019 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2019 <- filtered_tx_ki %>% filter(`January 2019` == 1 & `July 2019` == 1 &
+                                       `October 2018` != 1 &
+  ((REC_TX_DT >= as.Date("2018-10-01") & REC_TX_DT <= as.Date("2019-01-01")) |
+  (REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2020-01-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2019-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2019-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2019-07-01")))
+two_jul_2019 <- two_jul_2019 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2020 <- filtered_tx_ki %>% filter(`July 2019` == 1 & `January 2020` == 1 &
+                                       `January 2019` != 1 &
+  ((REC_TX_DT >= as.Date("2019-01-01") & REC_TX_DT <= as.Date("2019-07-01")) |
+  (REC_TX_DT >= as.Date("2020-01-01") & REC_TX_DT <= as.Date("2020-07-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2020-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2020-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2020-01-01")))
+two_jan_2020 <- two_jan_2020 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_aug_2020 <- filtered_tx_ki %>% filter(`January 2020` == 1 & `August 2020` == 1 &
+                                       `July 2019` != 1 &
+  ((REC_TX_DT >= as.Date("2019-07-01") & REC_TX_DT <= as.Date("2020-01-01")) |
+  (REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2021-01-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2020-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2020-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2020-07-01")))
+two_aug_2020 <- two_aug_2020 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2021 <- filtered_tx_ki %>% filter(`August 2020` == 1 & `January 2021` == 1 &
+                                       `January 2020` != 1 &
+  ((REC_TX_DT >= as.Date("2020-01-01") & REC_TX_DT <= as.Date("2020-07-01")) |
+  (REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2021-07-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2021-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2021-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2021-01-01")))
+two_jan_2021 <- two_jan_2021 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2021 <- filtered_tx_ki %>% filter(`January 2021` == 1 & `July 2021` == 1 &
+                                       `August 2020` != 1 &
+  ((REC_TX_DT >= as.Date("2020-07-01") & REC_TX_DT <= as.Date("2021-01-01")) |
+  (REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2022-01-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2021-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2021-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2021-07-01")))
+two_jul_2021 <- two_jul_2021 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2022 <- filtered_tx_ki %>% filter(`July 2021` == 1 & `January 2022` == 1 &
+                                       `January 2021` != 1 &
+  ((REC_TX_DT >= as.Date("2021-01-01") & REC_TX_DT <= as.Date("2021-07-01")) |
+  (REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2022-07-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2022-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2022-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2022-01-01")))
+two_jan_2022 <- two_jan_2022 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2022 <- filtered_tx_ki %>% filter(`January 2022` == 1 & `July 2022` == 1 &
+                                       `July 2021` != 1 &
+  ((REC_TX_DT >= as.Date("2021-07-01") & REC_TX_DT <= as.Date("2022-01-01")) |
+  (REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2023-01-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2022-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2022-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2022-07-01")))
+two_jul_2022 <- two_jul_2022 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2023 <- filtered_tx_ki %>% filter(`July 2022` == 1 & `January 2023` == 1 &
+                                       `January 2022` != 1 &
+  ((REC_TX_DT >= as.Date("2022-01-01") & REC_TX_DT <= as.Date("2022-07-01")) |
+  (REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2023-07-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2023-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2023-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2023-01-01")))
+two_jan_2023 <- two_jan_2023 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2023 <- filtered_tx_ki %>% filter(`January 2023` == 1 & `July 2023` == 1 &
+                                       `July 2022` != 1 &
+  ((REC_TX_DT >= as.Date("2022-07-01") & REC_TX_DT <= as.Date("2023-01-01")) |
+  (REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2024-01-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2023-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2023-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2023-07-01")))
+two_jul_2023 <- two_jul_2023 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2024 <- filtered_tx_ki %>% filter(`July 2023` == 1 & `January 2024` == 1 &
+                                       `January 2023` != 1 &
+  ((REC_TX_DT >= as.Date("2023-01-01") & REC_TX_DT <= as.Date("2023-07-01")) |
+  (REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2024-07-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-01-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-01-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2024-01-01")))
+two_jan_2024 <- two_jan_2024 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jul_2024 <- filtered_tx_ki %>% filter(`January 2024` == 1 & `July 2024` == 1 &
+                                       `July 2023` != 1 &
+  ((REC_TX_DT >= as.Date("2023-07-01") & REC_TX_DT <= as.Date("2024-01-01")) |
+  (REC_TX_DT >= as.Date("2024-07-01") & REC_TX_DT <= as.Date("2025-01-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-07-01") ~ "after psr"
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2024-07-01")))
+two_jul_2024 <- two_jul_2024 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+two_jan_2025 <- filtered_tx_ki %>% filter(`July 2024` == 1 & `January 2025` == 1 & 
+                                       `January 2023` != 1 &
+  ((REC_TX_DT >= as.Date("2024-01-01") & REC_TX_DT <= as.Date("2024-07-01")) |
+  (REC_TX_DT >= as.Date("2025-01-01") & REC_TX_DT <= as.Date("2025-07-01"))
+  )) %>%
+    mutate(Transplant_relative_to_psr = case_when(
+           REC_TX_DT < as.Date("2024-07-01") ~ "before psr",
+           REC_TX_DT >= as.Date("2024-07-01") ~ "after psr" 
+           ), days_from_cutoff = as.numeric(REC_TX_DT - as.Date("2025-01-01")))
+two_jan_2025 <- two_jan_2025 %>%
+  mutate(Transplant_relative_to_psr = factor(Transplant_relative_to_psr, levels = c("before psr", "after psr")))
+
+
+#rm(two_oct_2018, two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
+#   two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022, two_jan_2023,
+#   two_jul_2023, two_jan_2024, two_jul_2024)
+
+
+```
+
+
+add KDRI, KDPI, and EPTS columns
+```{r}
+# group patients by -380 to -180, -180 to 0, and 0 to 200 days_from_cutoff
+add_groups <- function(data) {
+  data %>%
+    mutate(
+      six_month_group = case_when(
+        days_from_cutoff >= -380 & days_from_cutoff < -185 ~ "-360 to -180",
+        days_from_cutoff >= -185 & days_from_cutoff < 0 ~ "-180 to 0",
+        days_from_cutoff >= 0 & days_from_cutoff <= 200 ~ "0 to 180",
+        TRUE ~ NA_character_
+      ),
+      monthly = case_when(
+        days_from_cutoff >= -380 & days_from_cutoff < -330 ~ "-360 to -330",      
+        days_from_cutoff >= -330 & days_from_cutoff < -300 ~ "-330 to -300",
+        days_from_cutoff >= -300 & days_from_cutoff < -270 ~ "-300 to -270",
+        days_from_cutoff >= -270 & days_from_cutoff < -240 ~ "-270 to -240",
+        days_from_cutoff >= -240 & days_from_cutoff < -210 ~ "-240 to -210",
+        days_from_cutoff >= -210 & days_from_cutoff < -185 ~ "-210 to -180",
+        days_from_cutoff >= -185 & days_from_cutoff < -150 ~ "-180 to -150",
+        days_from_cutoff >= -150 & days_from_cutoff < -120 ~ "-150 to -120",
+        days_from_cutoff >= -120 & days_from_cutoff < -90 ~ "-120 to -90",
+        days_from_cutoff >= -90 & days_from_cutoff < -60 ~ "-90 to -60",
+        days_from_cutoff >= -60 & days_from_cutoff < -30 ~ "-60 to -30",
+        days_from_cutoff >= -30 & days_from_cutoff < 0 ~ "-30 to 0",
+        days_from_cutoff >= 0 & days_from_cutoff < 30 ~ "0 to 30",
+        days_from_cutoff >= 30 & days_from_cutoff < 60 ~ "30 to 60",
+        days_from_cutoff >= 60 & days_from_cutoff < 90 ~ "60 to 90",
+        days_from_cutoff >= 90 & days_from_cutoff < 120 ~ "90 to 120",
+        days_from_cutoff >= 120 & days_from_cutoff < 150 ~ "120 to 150",
+        days_from_cutoff >= 150 & days_from_cutoff < 190 ~ "150 to 180",
+        TRUE ~ NA_character_
+      ),
+      six_month_group = factor(six_month_group, levels = c("-360 to -180", "-180 to 0", "0 to 180")),
+      monthly = factor(monthly, levels = c(
+        "-360 to -330", "-330 to -300", "-300 to -270", "-270 to -240",
+        "-240 to -210", "-210 to -180", "-180 to -150", "-150 to -120",
+        "-120 to -90", "-90 to -60", "-60 to -30", "-30 to 0",
+        "0 to 30", "30 to 60", "60 to 90", "90 to 120",
+        "120 to 150", "150 to 180"
+      )),
+      psr_period = ifelse(`Transplant_relative_to_psr` == "before psr", 0, 1)      
+    )
+
+}
+
+two_jan_2019 %>% mutate(Report_Month = "January 2019")
+two_jul_2019 %>% mutate(Report_Month = "July 2019")
+two_jan_2020 %>% mutate(Report_Month = "January 2020")
+two_aug_2020 %>% mutate(Report_Month = "August 2020")
+two_jan_2021 %>% mutate(Report_Month = "January 2021")
+two_jul_2021 %>% mutate(Report_Month = "July 2021")
+two_jan_2022 %>% mutate(Report_Month = "January 2022")
+two_jul_2022 %>% mutate(Report_Month = "July 2022")
+two_jan_2023 %>% mutate(Report_Month = "January 2023")
+two_jul_2023 %>% mutate(Report_Month = "July 2023")
+two_jan_2024 %>% mutate(Report_Month = "January 2024")
+two_jul_2024 %>% mutate(Report_Month = "July 2024")
+two_jan_2025 %>% mutate(Report_Month = "January 2025")
+
+
+two_jan_2019 <- add_groups(two_jan_2019)
+two_jul_2019 <- add_groups(two_jul_2019)
+two_jan_2020 <- add_groups(two_jan_2020)
+two_aug_2020 <- add_groups(two_aug_2020)
+two_jan_2021 <- add_groups(two_jan_2021)
+two_jul_2021 <- add_groups(two_jul_2021)
+two_jan_2022 <- add_groups(two_jan_2022)
+two_jul_2022 <- add_groups(two_jul_2022)
+two_jan_2023 <- add_groups(two_jan_2023)
+two_jul_2023 <- add_groups(two_jul_2023)
+two_jan_2024 <- add_groups(two_jan_2024)
+two_jul_2024 <- add_groups(two_jul_2024)
+two_jan_2025 <- add_groups(two_jan_2025)
+
+```
+
+add column for transplant volume per center
+```{r}
+# function to add a transplant volume to distinguish centers from one another
+add_transplant_volume <- function(df, center_col = "REC_CTR_CD") {
+  center_groups <- df %>%
+    group_by(across(all_of(center_col))) %>%
+    summarise(transplant_volume = n(), .groups = "drop") %>%
+    mutate(
+      volume_group = case_when(
+        transplant_volume < 35 ~ "<35",
+        transplant_volume < 76 ~ "35–75",
+        transplant_volume < 127 ~ "76–126",
+        TRUE ~ ">=127"
+      ),
+      volume_group = factor(volume_group, levels = c("<35", "35–75", "76–126", ">=127"))
+    ) %>%
+    select(all_of(center_col), volume_group)
+  
+  df %>%
+    left_join(center_groups, by = center_col)
+}
+
+two_jan_2019 <- add_transplant_volume(two_jan_2019)
+two_jul_2019 <- add_transplant_volume(two_jul_2019)
+two_jan_2020 <- add_transplant_volume(two_jan_2020)
+two_aug_2020 <- add_transplant_volume(two_aug_2020)
+two_jan_2021 <- add_transplant_volume(two_jan_2021)
+two_jul_2021 <- add_transplant_volume(two_jul_2021)
+two_jan_2022 <- add_transplant_volume(two_jan_2022)
+two_jul_2022 <- add_transplant_volume(two_jul_2022)
+two_jan_2023 <- add_transplant_volume(two_jan_2023)
+two_jul_2023 <- add_transplant_volume(two_jul_2023)
+two_jan_2024 <- add_transplant_volume(two_jan_2024)
+two_jul_2024 <- add_transplant_volume(two_jul_2024)
+two_jan_2025 <- add_transplant_volume(two_jan_2025)
+
+combined <- bind_rows(two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
+   two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022, two_jan_2023,
+   two_jul_2023, two_jan_2024, two_jul_2024, two_jan_2025)
+
+combined <- combined %>% mutate(psr_period = ifelse(`Transplant_relative_to_psr` == "before psr", 0, 1))
+
+```
+
+
+## RDD/transplant rate
+
+plot RD for proportions
+```{r}
+plot_rd_props <- function(data, filter_info) {
+
+  # Calculate proportions per center, per month
+  monthly_prop <- data %>%
+    group_by(REC_CTR_CD, monthly, six_month_group) %>%
+    summarize(
+      total_tx = n(),
+      ecd_tx = sum(!!enquo(filter_info)),
+      .groups = "drop"
+    ) %>%
+    mutate(proportion_ecd = ecd_tx / total_tx) %>%
+    group_by(monthly, six_month_group) %>%
+    summarize(avg_prop_ecd = mean(proportion_ecd, na.rm = TRUE), .groups = "drop")
+
+  # Plot proportions
+  ggplot(monthly_prop, aes(x = monthly, y = avg_prop_ecd, color = six_month_group)) +
+    geom_point(size = 3) +
+    geom_smooth(method = "lm", se = FALSE, linewidth = 1.2, aes(group = six_month_group)) +
+    ylim(0, 1) +
+    labs(
+      title = "Average Proportion of Transplants Across Centers",
+      x = "Month",
+      y = "Average Proportion",
+      color = "6-Month Group"
+    ) +
+    theme_minimal() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  
+}
+
+
+```
+
+plot proportions grouped by transplant volume group
+```{r}
+plot_rd_props <- function(data, variable) {
+  
+  # Calculate proportions per center, per month
+  monthly_prop <- data %>%
+    group_by(REC_CTR_CD, monthly, six_month_group, volume_group) %>%
+    summarize(
+      total_tx = n(),
+      ecd_tx = sum(!!enquo(variable)),
+      .groups = "drop"
+    ) %>%
+    mutate(proportion_ecd = ecd_tx / total_tx) %>%
+    group_by(monthly, six_month_group, volume_group) %>%
+    summarize(avg_prop_ecd = mean(proportion_ecd, na.rm = TRUE), .groups = "drop")
+  
+  # plot
+  ggplot(monthly_prop, aes(
+    x = monthly,
+    y = avg_prop_ecd,
+    color = volume_group, # different colors for each volume group
+  )) +
+    geom_point(size = 3) +
+    geom_smooth(method = "lm", se = FALSE, linewidth = 1.2, aes(group = interaction(volume_group, six_month_group))) +
+    ylim(-0.01, 1) +
+    labs(
+      title = "Average Proportion of Transplants Across Centers",
+      x = "Month",
+      y = "Average Proportion",
+      color = "Volume Group",
+      linetype = "6-Month Group"
+    ) +
+    theme_minimal() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+  
+}
+
+
+```
+
+graph the proportions for groups of interest
+```{r}
+plot_rd_props(combined, KDPI_group == "<=20")   # KDPI<= 20
+plot_rd_props(combined, KDPI_group == "20-35")  # KDPI (20-35]
+plot_rd_props(combined, KDPI_group == "35-85")  # KDPI (35-85]
+plot_rd_props(combined, KDPI_group == ">85")    # KDPI >85
+plot_rd_props(combined, EPTS_group == "<=20")   # EPTS <= 20
+plot_rd_props(combined, EPTS_group == ">20")    # EPTS >20
+plot_rd_props(combined, DON_EXPAND_DON_KI == 1) # ECD transplants
+plot_rd_props(combined, REC_COLD_ISCH_TM > 24)  # Cold ischemic time >24 hrs
+plot_rd_props(combined, CAN_PREV_TX == 1)       # Recipients with previous transplants
+```
+
+RDD summary statistics for variables
+```{r}
+# KDPI < 20
+rd <- combined %>% filter(KDPI < 20)
+summary(RDestimate(KDPI ~ days_from_cutoff, rd, cutpoint = 0, bw = 180))
+
+# KDPI 20-35
+rd <- combined %>% filter(KDPI >= 20 & KDPI < 35)
+summary(RDestimate(KDPI ~ days_from_cutoff, rd, cutpoint = 0, bw = 180))
+
+# KDPI 35-85
+rd <- combined %>% filter(KDPI >= 35 & KDPI <= 85)
+summary(RDestimate(KDPI ~ days_from_cutoff, rd, cutpoint = 0, bw = 180))
+
+# KDPI > 85
+rd <- combined %>% filter(KDPI > 85)
+summary(RDestimate(KDPI ~ days_from_cutoff, rd, cutpoint = 0, bw = 180))
+
+# EPTS <= 20
+rd <- combined %>% filter(percentile_epts <= 20)
+summary(RDestimate(KDPI ~ days_from_cutoff, rd, cutpoint = 0, bw = 180))
+
+# EPTS > 20
+rd <- combined %>% filter(percentile_epts > 20)
+summary(RDestimate(KDPI ~ days_from_cutoff, rd, cutpoint = 0, bw = 180))
+
+```
+
+
+transplant rate per month
+```{r}
+rate_per_month <- function(data) {
+  
+  # filter date range and add period and month columns
+  data <- data %>%
+    mutate(
+      month = floor_date(REC_TX_DT, "month")
+    )
+  
+  # count transplants per center, period, and month
+  monthly_counts <- data %>%
+    group_by(REC_CTR_CD, Transplant_relative_to_psr, month) %>%
+    summarise(transplants = n(), .groups = "drop")
+  
+  # calculate average monthly rate per center per period
+  monthly_avg <- monthly_counts %>%
+    group_by(REC_CTR_CD, Transplant_relative_to_psr) %>%
+    summarise(avg_monthly_rate = mean(transplants), .groups = "drop") %>%
+    pivot_wider(names_from = Transplant_relative_to_psr, values_from = avg_monthly_rate) %>%
+    mutate( # replace NAs with 0
+    `before psr` = replace_na(`before psr`, 0),
+    `after psr`  = replace_na(`after psr`, 0),
+    difference   = `after psr` - `before psr`
+  )
+  
+  # calculate rate difference
+  monthly_avg <- monthly_avg %>%
+    mutate(difference = `after psr` - `before psr`)
+  
+}
+
+tr_jan_2019 <- rate_per_month(two_jan_2019)
+tr_jul_2019 <- rate_per_month(two_jul_2019)
+tr_jan_2020 <- rate_per_month(two_jan_2020)
+tr_aug_2020 <- rate_per_month(two_aug_2020)
+tr_jan_2021 <- rate_per_month(two_jan_2021)
+tr_jul_2021 <- rate_per_month(two_jul_2021)
+tr_jan_2022 <- rate_per_month(two_jan_2022)
+tr_jul_2022 <- rate_per_month(two_jul_2022)
+tr_jan_2023 <- rate_per_month(two_jan_2023)
+tr_jul_2023 <- rate_per_month(two_jul_2023)
+tr_jan_2024 <- rate_per_month(two_jan_2024)
+tr_jul_2024 <- rate_per_month(two_jul_2024)
+tr_jan_2025 <- rate_per_month(two_jan_2025)
+
+combined_tr <- bind_rows(tr_jan_2019, tr_jul_2019, tr_jan_2020,
+  tr_aug_2020, tr_jan_2021, tr_jul_2021, tr_jan_2022, tr_jul_2022, tr_jan_2023,
+  tr_jul_2023, tr_jan_2024, tr_jul_2024, tr_jan_2025)
+
+
+t.test(combined_tr$`before psr`, combined_tr$`after psr`, paired = TRUE)
+
+
+# add an asterisk in case some centers appear more than once
+combined_tr <- combined_tr %>%
+  group_by(REC_CTR_CD) %>%
+  mutate(
+    duplicate_index = row_number(),
+    REC_CTR_CD = if_else(duplicate_index > 1,
+                         paste0(REC_CTR_CD, "*"),
+                         REC_CTR_CD),
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  ) %>%
+  ungroup() %>%
+  select(-duplicate_index)
+
+
+
+rm(tr_jan_2019, tr_jul_2019, tr_jan_2020, tr_aug_2020,
+   tr_jan_2021, tr_jul_2021, tr_jan_2022, tr_jul_2022,
+   tr_jan_2023, tr_jul_2023, tr_jan_2024, tr_jul_2024, tr_jan_2025)
+
+
+```
+
+plot difference in transplant rate before/after psr
+```{r}
+# decrement difference and reverse it
+combined_tr$REC_CTR_CD <- factor(combined_tr$REC_CTR_CD, levels = rev(levels(factor(combined_tr$REC_CTR_CD))))
+
+# ascending difference
+combined_tr <- combined_tr %>%
+  arrange(difference)
+combined_tr$REC_CTR_CD <- factor(combined_tr$REC_CTR_CD, levels = unique(combined_tr$REC_CTR_CD))
+
+# Then plot as usual
+ggplot(combined_tr, aes(x = REC_CTR_CD, y = difference, fill = change_group)) +
+  geom_bar(stat = "identity", show.legend = FALSE) +
+  facet_wrap(~ change_group, scales = "free_x") +
+  labs(
+    x = "Transplant Center",
+    y = "Change in Transplant Rate After Poor PSR",
+    title = "Transplant Rate"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+  )
+```
+
+
+## Mixed effects model
+
+mixed effects model (grouped by different variables)
+```{r}
+# Function to run mixed-effects RDD model and auto-print results for any dataset
+run_rdd_mixed_plot <- function(data, outcome_var, cutoff_var = "days_from_cutoff") {
+  
+  # Check variables exist
+  if (!all(c(outcome_var, cutoff_var, "REC_CTR_CD") %in% names(data))) {
+    stop("Your dataset must contain outcome_var, cutoff_var, and REC_CTR_CD columns")
+  }
+  
+  # Prep data
+  df <- data %>%
+    mutate(
+      post = ifelse(.data[[cutoff_var]] >= 0, 1, 0),
+      days_centered = .data[[cutoff_var]]
+    )
+  
+  # Build formula dynamically
+  formula_rdd <- as.formula(
+    paste0(outcome_var, " ~ post + days_centered + I(days_centered * post) + (1 + post | REC_CTR_CD)")
+  )
+  
+  # Fit model
+  mod <- lmer(formula_rdd, data = df, REML = FALSE)
+  print(summary(mod))
+  
+  # Extract random slopes for post
+  ranef_list <- ranef(mod, condVar = TRUE)$REC_CTR_CD
+  slope_col <- "post"
+  se_array <- attr(ranef(mod, condVar = TRUE)[["REC_CTR_CD"]], "postVar")
+  
+  slopes_df <- ranef_list %>%
+    tibble::rownames_to_column("REC_CTR_CD") %>%
+    select(REC_CTR_CD, slope = all_of(slope_col)) %>%
+    mutate(
+      se = sqrt(sapply(1:dim(se_array)[3], function(i) se_array[2, 2, i])),
+      lower = slope - 1.96 * se,
+      upper = slope + 1.96 * se
+    )
+  
+  # Plot
+  p <- ggplot(slopes_df, aes(x = reorder(REC_CTR_CD, slope), y = slope)) +
+    geom_point() +
+    geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.2) +
+    coord_flip() +
+    labs(
+      title = paste("Center-specific RDD Effect on", outcome_var),
+      x = "Center ID",
+      y = paste("Post-cutoff effect on", outcome_var)
+    ) +
+    theme_minimal()
+  
+  print(p)  # Automatically display the plot
+}
+
+
+run_rdd_mixed_plot(combined, "percentile_epts")
+run_rdd_mixed_plot(combined, "KDPI")
+run_rdd_mixed_plot(combined, "KDRI_raw")
+
+combined %>% filter(KDPI_group == "<=20") %>%
+run_rdd_mixed_plot("KDPI")   # KDPI <=20
+
+combined %>% filter(KDPI_group == "20-35") %>%
+run_rdd_mixed_plot("KDPI")   # KDPI (20-35]
+
+combined %>% filter(KDPI_group == "35-85") %>%
+run_rdd_mixed_plot("KDPI")   # KDPI (35-85]
+
+combined %>% filter(KDPI_group == ">85") %>%
+run_rdd_mixed_plot("KDPI")   # KDPI >85
+
+combined %>% filter(EPTS_group == "<=20") %>%
+run_rdd_mixed_plot("percentile_epts")   # EPTS <= 20
+
+
+combined %>% filter(EPTS_group == ">20") %>%
+run_rdd_mixed_plot("percentile_epts")   # EPTS >20
+
+run_rdd_mixed_plot(combined, "DON_AGE") # Donor Age
+
+```
+
+
+## table 1
+
+add groups for tx volume for every center
+```{r}
+center_counts <- combined %>%
+  group_by(REC_CTR_CD) %>%
+  summarise(num_transplants = n()) %>%
+  arrange(desc(num_transplants))
+
+center_counts <- center_counts %>%
+  mutate(
+    volume_group = cut(
+      num_transplants,
+      breaks = c(0, 35, 76, 127, Inf),
+      labels = c("0-35", "36-76", "77-127", ">127")
+    )
+  )
+
+combined <- combined %>%
+  left_join(center_counts, by = "REC_CTR_CD")
+
+```
+
+
+add rows for table 1
+```{r}
+combined <- combined %>%
+  filter(REC_PRETX_DIAL != "U" & !is.na(REC_PRETX_DIAL) & REC_PRETX_DIAL != "")
+
+# Convert psr period to factor with clean labels
+combined$Transplant_relative_to_psr <- factor(
+  combined$Transplant_relative_to_psr,
+  levels = c("before psr", "after psr"),
+  labels = c("Before", "After")
+)
+
+combined$DON_HTN <- factor(combined$DON_HTN, levels=c(0, 1),
+                      labels=c("N", "Y"))
+
+# note that 998 is unknown and coding them to have "No" for diabetes history
+combined$DON_HIST_DIAB <- factor(combined$DON_HIST_DIAB,
+                                       levels=c(1, 2, 3, 4, 5, 998),
+                                       labels=c("N", "Y", "Y", "Y", "Y", "N"))
+
+# columns: before psr | after psr
+label(combined$Transplant_relative_to_psr) <- "PSR Period"
+
+# rows
+label(combined$CAN_GENDER) <- "Sex"
+label(combined$KDPI_group) <- "KDPI Group"
+label(combined$EPTS_group) <- "EPTS <= 20"
+label(combined$DON_AGE) <- "Donor Age"
+label(combined$REC_AGE_AT_TX) <- "Recipient Age"
+label(combined$DON_HTN) <- "Donor Hypertension History"
+label(combined$DON_HIST_DIAB) <- "Donor Diabetes History"
+label(combined$volume_group) <- "Transplant Center Volume"
+
+
+#create table
+table1(~ CAN_GENDER + KDPI_group + EPTS_group + volume_group + DON_AGE +
+       REC_AGE_AT_TX + DON_HTN + DON_HIST_DIAB | Transplant_relative_to_psr,
+       data = combined)
+```
+
+## Random stats and plots (none of which are really important)
+
+do t test for: donor age, recipient age, recipient bmi, KDPI, stay at hospital,
+and cold ischemic time
+```{r}
+calculate_t_test_pvalues <- function(data, outcome_vars) {
+  # Calculate n_ppl once per center
+  n_ppl_df <- data %>%
+    group_by(REC_CTR_CD) %>%
+    summarise(n_ppl = n(), .groups = "drop")
+  
+  # Calculate p-values for each variable
+  p_values_list <- map(outcome_vars, function(var_name) {
+    outcome_var <- sym(var_name)
+    
+    # Perform t-test for each center
+    data %>%
+      # filter(!is.na(!!outcome_var)) is used to 
+      filter(!is.na(!!outcome_var), !is.na(Transplant_relative_to_psr)) %>%
+      group_by(REC_CTR_CD) %>%
+      filter(min(table(Transplant_relative_to_psr)) >= 2) %>%
+      summarise(
+        p_value = t.test(as.formula(paste(var_name, "~ Transplant_relative_to_psr")),
+                         data = across())$p.value,
+        .groups = "drop"
+      ) %>%
+      rename_with(~ paste0("p_value_", var_name), "p_value")
+  })
+
+  # Merge all p-values together
+  p_values_combined <- reduce(p_values_list, full_join, by = "REC_CTR_CD")
+
+  # Join n_ppl once
+  final_result <- left_join(n_ppl_df, p_values_combined, by = "REC_CTR_CD")
+
+  return(final_result)
+}
+
+
+vars_to_test <- c("DON_AGE", "REC_AGE_AT_TX", "REC_BMI", "KDPI", "REC_POSTX_LOS",
+                  "REC_COLD_ISCH_TM")
+
+two_jan_2019_pvals <- calculate_t_test_pvalues(two_jan_2019, vars_to_test)
+two_jul_2019_pvals <- calculate_t_test_pvalues(two_jul_2019, vars_to_test)
+two_jan_2020_pvals <- calculate_t_test_pvalues(two_jan_2020, vars_to_test)
+two_aug_2020_pvals <- calculate_t_test_pvalues(two_aug_2020, vars_to_test)
+two_jan_2021_pvals <- calculate_t_test_pvalues(two_jan_2021, vars_to_test)
+two_jul_2021_pvals <- calculate_t_test_pvalues(two_jul_2021, vars_to_test)
+two_jul_2022_pvals <- calculate_t_test_pvalues(two_jul_2022, vars_to_test)
+two_jan_2023_pvals <- calculate_t_test_pvalues(two_jan_2023, vars_to_test)
+two_jul_2023_pvals <- calculate_t_test_pvalues(two_jul_2023, vars_to_test)
+two_jan_2024_pvals <- calculate_t_test_pvalues(two_jan_2024, vars_to_test)
+two_jul_2024_pvals <- calculate_t_test_pvalues(two_jul_2024, vars_to_test)
+two_jan_2025_pvals <- calculate_t_test_pvalues(two_jan_2025, vars_to_test)
+
+combined_pvals <- bind_rows(two_jan_2019_pvals, two_jul_2019_pvals, two_jan_2020_pvals,
+        two_aug_2020_pvals, two_jan_2021_pvals, two_jul_2021_pvals, two_jul_2022_pvals,
+        two_jan_2023_pvals, two_jul_2023_pvals, two_jan_2024_pvals,
+        two_jul_2024_pvals, two_jan_2025_pvals)
+
+rm(two_jan_2019_pvals, two_jul_2019_pvals, two_jan_2020_pvals, two_aug_2020_pvals,
+   two_jan_2021_pvals, two_jul_2021_pvals, two_jul_2022_pvals, two_jan_2023_pvals,
+   two_jul_2023_pvals, two_jan_2024_pvals, two_jul_2024_pvals, two_jan_2025_pvals)
+
+# only keep centers with at least 1 pvalue < 0.05
+# centers with pvalue > 0.05 become 0 for readability
+filtered_pvals <- combined_pvals %>%
+  group_by(REC_CTR_CD) %>%
+  filter(n_ppl > 10 & (
+    p_value_DON_AGE < 0.05 |
+    p_value_REC_AGE_AT_TX < 0.05 |
+    p_value_REC_BMI < 0.05 |
+    p_value_REC_COLD_ISCH_TM < 0.05 |
+    p_value_KDPI < 0.05
+  )) %>%
+  ungroup() %>%
+  mutate(across(starts_with("p_value_"), ~ ifelse(. > 0.05, 0, .))) %>%
+  mutate(across(starts_with("p_value_"), ~ ifelse(. == 0, "0", as.character(.))))
+
+
+```
+
+kaplan meier 3 year before psr vs after psr
+```{r}
+# 
+combined_3 <- bind_rows(two_jan_2019, two_jul_2019, two_jan_2020, two_aug_2020,
+        two_jan_2021, two_jul_2021, two_jan_2022, two_jul_2022)
+
+
+# do the same as above except for 3 year follow up
+combined_3 <- combined_3 %>%
+  mutate(
+    death = ifelse(!is.na(death_dt), 1, 0),
+    final_event_date = if_else(!is.na(death_dt), death_dt, TFL_LAFUDATE),
+    time_to_death = as.numeric(final_event_date - REC_TX_DT) / 365.25,
+    # returns minimum of when they died or just 3 years
+    time_to_death_3yr = pmin(time_to_death, 3),
+    # tests if patient died prior to or at the 3 year mark, everyone else is 0 (censored)
+    death_3yr = ifelse(time_to_death > 3, 0, death)
+  )
+
+
+# Create survival object with 5-year cap
+surv_obj_3 <- Surv(time = combined_3$time_to_death_3yr,
+                   event = combined_3$death_3yr)
+
+# Fit Kaplan-Meier
+km_fit_3 <- survfit(surv_obj_3 ~ Transplant_relative_to_psr, data = combined_3)
+
+# Plot 3 year survival curve
+ggsurvplot(
+  km_fit_3,
+  data = combined_3,
+  censor = FALSE,
+  risk.table = TRUE,
+  risk.table.height = 0.3,
+  risk.table.fontsize = 3,
+  pval = TRUE,
+  pval.coord = c(0.2, 0.85),
+  conf.int = TRUE,
+  xlab = "Years Since Transplant",
+  ylab = "Survival Probability",
+  title = "Before vs After PSR",
+  legend.title = "Transplant Timing",
+  legend.labs = c("Before PSR", "After PSR"),
+  palette = c("#E69F00", "#56B4E9"),
+  xlim = c(0, 3),
+  ylim = c(0.8, 1),
+  break.time.by = 1
+)
+
+```
+
+
+summary of epts <= 20 and KDPI <= 20 recipients transplanted
+```{r}
+# Filter for EPTS <= 20 and KDPI <= 20 summarize transplant counts
+ecd_change <- combined %>%
+  filter(percentile_epts <= 20 & KDPI_group == "<=20") %>%
+  group_by(REC_CTR_CD, Transplant_relative_to_psr) %>%
+  summarise(epts_lt_20 = n(), .groups = "drop") %>%
+  pivot_wider(names_from = Transplant_relative_to_psr, values_from = epts_lt_20) %>%
+  filter(!is.na(`before psr`) & !is.na(`after psr`)) %>%
+  filter(`before psr` > 5 & `after psr` > 5) %>%
+  mutate(
+    difference = `after psr` - `before psr`,
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  )
+
+# Summary statistics
+ecd_summary <- ecd_change %>%
+  summarise(
+    total_before = sum(`before psr`, na.rm = TRUE),
+    total_after = sum(`after psr`, na.rm = TRUE),
+    avg_change_per_center = mean(difference, na.rm = TRUE)
+  )
+
+# Paired t-test
+t.test(ecd_change$`before psr`, ecd_change$`after psr`, paired = TRUE)
+
+# if duplicates add an * for graphing ease
+ecd_change <- ecd_change %>%
+  group_by(REC_CTR_CD) %>%
+  mutate(
+    duplicate_index = row_number(),
+    REC_CTR_CD = if_else(duplicate_index > 1,
+                         paste0(REC_CTR_CD, "*"),
+                         REC_CTR_CD),
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  ) %>%
+  ungroup() %>%
+  select(-duplicate_index)
+
+```
+
+plot kdpi epts <20
+```{r}
+# decrement difference and reverse it
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = rev(levels(factor(ecd_change$REC_CTR_CD))))
+
+# ascending difference
+ecd_change <- ecd_change %>%
+  arrange(difference)
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = unique(ecd_change$REC_CTR_CD))
+
+# Then plot as usual
+ggplot(ecd_change, aes(x = REC_CTR_CD, y = difference, fill = change_group)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~change_group, scales = "free_x") +
+  labs(
+    x = "Transplant Center",
+    y = "Change in Transplants",
+    title = "Change in EPTS <20"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+  )
+
+```
+
+
+summary of kdpi <= 20 recipients transplanted: overall increase 0.9 KDPI
+```{r}
+# Filter for kdpi <=20 recipients and summarize transplant counts
+ecd_change <- combined %>%
+  filter(KDPI_group == '<=20', !is.na(Transplant_relative_to_psr)) %>%
+  group_by(REC_CTR_CD, Transplant_relative_to_psr) %>%
+  summarise(n_ecd = n(), .groups = "drop") %>%
+  pivot_wider(names_from = Transplant_relative_to_psr, values_from = n_ecd) %>%
+  filter(!is.na(`before psr`) & !is.na(`after psr`)) %>%
+  filter(`before psr` > 5 & `after psr` > 5) %>%
+  mutate(
+    difference = `after psr` - `before psr`,
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  )
+
+ecd_summary <- ecd_change %>%
+  summarise(
+    total_before = sum(`before psr`, na.rm = TRUE),
+    total_after = sum(`after psr`, na.rm = TRUE),
+    avg_change_per_center = mean(difference, na.rm = TRUE)
+  )
+
+# insignificant
+t.test(ecd_change$`before psr`, ecd_change$`after psr`, paired = TRUE)
+
+# if duplicates add an * for graphing ease
+ecd_change <- ecd_change %>%
+  group_by(REC_CTR_CD) %>%
+  mutate(
+    duplicate_index = row_number(),
+    REC_CTR_CD = if_else(duplicate_index > 1,
+                         paste0(REC_CTR_CD, "*"),
+                         REC_CTR_CD),
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  ) %>%
+  ungroup() %>%
+  select(-duplicate_index)
+```
+
+plot kdpi <20
+```{r}
+# decrement difference and reverse it
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = rev(levels(factor(ecd_change$REC_CTR_CD))))
+
+# ascending difference
+ecd_change <- ecd_change %>%
+  arrange(difference)
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = unique(ecd_change$REC_CTR_CD))
+
+# Then plot as usual
+ggplot(ecd_change, aes(x = REC_CTR_CD, y = difference, fill = change_group)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~change_group, scales = "free_x") +
+  labs(
+    x = "Transplant Center",
+    y = "Change in Transplants",
+    title = "Change in KDPI <20"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+  )
+
+```
+
+
+summary of kdpi 20-35 recipients transplanted: overall decrease in 1.45 tx
+```{r}
+# Filter for kdpi <=20 recipients and summarize transplant counts
+ecd_change <- combined %>%
+  filter(KDPI_group == '20-35') %>%
+  group_by(REC_CTR_CD, Transplant_relative_to_psr) %>%
+  summarise(n_ecd = n(), .groups = "drop") %>%
+  pivot_wider(names_from = Transplant_relative_to_psr, values_from = n_ecd) %>%
+  filter(!is.na(`before psr`) & !is.na(`after psr`)) %>%
+  filter(`before psr` > 5 & `after psr` > 5) %>%
+  mutate(
+    difference = `after psr` - `before psr`,
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  )
+
+ecd_summary <- ecd_change %>%
+  summarise(
+    total_before = sum(`before psr`, na.rm = TRUE),
+    total_after = sum(`after psr`, na.rm = TRUE),
+    avg_change_per_center = mean(difference, na.rm = TRUE)
+  )
+
+# insignificant
+t.test(ecd_change$`before psr`, ecd_change$`after psr`, paired = TRUE)
+
+# if duplicates add an * for graphing ease
+ecd_change <- ecd_change %>%
+  group_by(REC_CTR_CD) %>%
+  mutate(
+    duplicate_index = row_number(),
+    REC_CTR_CD = if_else(duplicate_index > 1,
+                         paste0(REC_CTR_CD, "*"),
+                         REC_CTR_CD),
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  ) %>%
+  ungroup() %>%
+  select(-duplicate_index)
+```
+
+plot kdpi 20-35
+```{r}
+# decrement difference and reverse it
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = rev(levels(factor(ecd_change$REC_CTR_CD))))
+
+# ascending difference
+ecd_change <- ecd_change %>%
+  arrange(difference)
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = unique(ecd_change$REC_CTR_CD))
+
+# Then plot as usual
+ggplot(ecd_change, aes(x = REC_CTR_CD, y = difference, fill = change_group)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~change_group, scales = "free_x") +
+  labs(
+    x = "Transplant Center",
+    y = "Change in Transplants",
+    title = "Change in KDPI 20–35"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+  )
+
+```
+
+
+summary of kdpi 35-85 recipients transplanted: overall decrease in 3.5 tx
+```{r}
+# Filter for kdpi <=20 recipients and summarize transplant counts
+ecd_change <- combined %>%
+  filter(KDPI_group == '35-85', !is.na(Transplant_relative_to_psr)) %>%
+  group_by(REC_CTR_CD, Transplant_relative_to_psr) %>%
+  summarise(n_ecd = n(), .groups = "drop") %>%
+  pivot_wider(names_from = Transplant_relative_to_psr, values_from = n_ecd) %>%
+  filter(!is.na(`before psr`) & !is.na(`after psr`)) %>%
+  filter(`before psr` > 5 & `after psr` > 5) %>%
+  mutate(
+    difference = `after psr` - `before psr`,
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  )
+
+ecd_summary <- ecd_change %>%
+  summarise(
+    total_before = sum(`before psr`, na.rm = TRUE),
+    total_after = sum(`after psr`, na.rm = TRUE),
+    avg_change_per_center = mean(difference, na.rm = TRUE)
+  )
+
+# insignificant
+t.test(ecd_change$`before psr`, ecd_change$`after psr`, paired = TRUE)
+
+# if duplicates add an * for graphing ease
+ecd_change <- ecd_change %>%
+  group_by(REC_CTR_CD) %>%
+  mutate(
+    duplicate_index = row_number(),
+    REC_CTR_CD = if_else(duplicate_index > 1,
+                         paste0(REC_CTR_CD, "*"),
+                         REC_CTR_CD),
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  ) %>%
+  ungroup() %>%
+  select(-duplicate_index)
+```
+
+plot kdpi 35-85
+```{r}
+# decrement difference and reverse it
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = rev(levels(factor(ecd_change$REC_CTR_CD))))
+
+# ascending difference
+ecd_change <- ecd_change %>%
+  arrange(difference)
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = unique(ecd_change$REC_CTR_CD))
+
+# Then plot as usual
+ggplot(ecd_change, aes(x = REC_CTR_CD, y = difference, fill = change_group)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~change_group, scales = "free_x") +
+  labs(
+    x = "Transplant Center",
+    y = "Change in Transplants",
+    title = "Change in KDPI 35–85"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+  )
+
+```
+
+
+summary of kdpi >85 recipients transplanted: overall decrease in 6.5 tx
+```{r}
+# Filter for kdpi <=20 recipients and summarize transplant counts
+ecd_change <- combined %>%
+  filter(KDPI_group == '>85') %>%
+  group_by(REC_CTR_CD, Transplant_relative_to_psr) %>%
+  summarise(n_ecd = n(), .groups = "drop") %>%
+  pivot_wider(names_from = Transplant_relative_to_psr, values_from = n_ecd) %>%
+  filter(`before psr` > 5 & `after psr` > 5) %>%
+  mutate(
+    difference = `after psr` - `before psr`,
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  )
+
+ecd_summary <- ecd_change %>%
+  summarise(
+    total_before = sum(`before psr`, na.rm = TRUE),
+    total_after = sum(`after psr`, na.rm = TRUE),
+    avg_change_per_center = mean(difference, na.rm = TRUE)
+  )
+
+# insignificant
+t.test(ecd_change$`before psr`, ecd_change$`after psr`, paired = TRUE)
+
+# if duplicates add an * for graphing ease
+ecd_change <- ecd_change %>%
+  group_by(REC_CTR_CD) %>%
+  mutate(
+    duplicate_index = row_number(),
+    REC_CTR_CD = if_else(duplicate_index > 1,
+                         paste0(REC_CTR_CD, "*"),
+                         REC_CTR_CD),
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  ) %>%
+  ungroup() %>%
+  select(-duplicate_index)
+```
+
+plot kdpi >85
+```{r}
+# decrement difference and reverse it
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = rev(levels(factor(ecd_change$REC_CTR_CD))))
+
+# ascending difference
+ecd_change <- ecd_change %>%
+  arrange(difference)
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = unique(ecd_change$REC_CTR_CD))
+
+# Then plot as usual
+ggplot(ecd_change, aes(x = REC_CTR_CD, y = difference, fill = change_group)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~change_group, scales = "free_x") +
+  labs(
+    x = "Transplant Center",
+    y = "Change in Transplants",
+    title = "Change in KDPI >80"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+  )
+
+```
+
+
+cold ischemic time >24 hrs: overall decrease in 7.1 tx
+```{r}
+# Filter for cold ischemic time >24 hours
+ecd_change <- combined %>%
+  filter(REC_COLD_ISCH_TM > 24) %>%
+  group_by(REC_CTR_CD, Transplant_relative_to_psr) %>%
+  summarise(n_ecd = n(), .groups = "drop") %>%
+  pivot_wider(names_from = Transplant_relative_to_psr, values_from = n_ecd) %>%
+  filter(`before psr` > 5 & `after psr` > 5) %>%
+  mutate(
+    difference = `after psr` - `before psr`,
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  )
+
+ecd_summary <- ecd_change %>%
+  summarise(
+    total_before = sum(`before psr`, na.rm = TRUE),
+    total_after = sum(`after psr`, na.rm = TRUE),
+    avg_change_per_center = mean(difference, na.rm = TRUE)
+  )
+
+# insignificant
+t.test(ecd_change$`before psr`, ecd_change$`after psr`, paired = TRUE)
+
+# if duplicates add an * for graphing ease
+ecd_change <- ecd_change %>%
+  group_by(REC_CTR_CD) %>%
+  mutate(
+    duplicate_index = row_number(),
+    REC_CTR_CD = if_else(duplicate_index > 1,
+                         paste0(REC_CTR_CD, "*"),
+                         REC_CTR_CD),
+    change_group = ifelse(difference > 0, "Increased", "Decreased")
+  ) %>%
+  ungroup() %>%
+  select(-duplicate_index)
+
+```
+
+plot cold ischemic time >24 hrs
+```{r}
+# decrement difference and reverse it
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = rev(levels(factor(ecd_change$REC_CTR_CD))))
+
+# ascending difference
+ecd_change <- ecd_change %>%
+  arrange(difference)
+ecd_change$REC_CTR_CD <- factor(ecd_change$REC_CTR_CD, levels = unique(ecd_change$REC_CTR_CD))
+
+# plot graph
+ggplot(ecd_change, aes(x = REC_CTR_CD, y = difference, fill = change_group)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~change_group, scales = "free_x") +
+  labs(
+    x = "Transplant Center",
+    y = "Change in Transplants",
+    title = "Cold Ischemic Time >24 hrs"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 8)
+  )
+
+```
+
+
